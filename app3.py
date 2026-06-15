@@ -315,6 +315,7 @@ class UserProfileResponse(BaseModel):
     phone_number: str = ""
     is_premium_fixed: bool
     is_verified: bool
+    university: str = ""
 
 class ReportRequest(BaseModel):
     reported_username: str
@@ -344,6 +345,23 @@ connection_string = (
 class UsernameRequest(BaseModel):
     username: str
     proxy: str
+
+def extract_university_domain(email: str) -> Optional[str]:
+    """
+    Returns the normalized university domain for a .edu email, or None if not .edu.
+    e.g. student@students.mit.edu -> "mit.edu"
+         user@ucla.edu           -> "ucla.edu"
+    """
+    try:
+        domain = email.split('@')[1].lower()
+        if not domain.endswith('.edu'):
+            return None
+        parts = domain.split('.')
+        # Always normalize to <name>.edu, stripping any subdomains
+        return f"{parts[-2]}.edu"
+    except Exception:
+        return None
+
 app = FastAPI()
 
 #basic routes
@@ -482,39 +500,42 @@ def set_user_profile(user_profile: UserProfileRequest):
 
         if password and not bcrypt.checkpw(password.encode('utf-8'), db_user.HashedPassword.encode('utf-8')):
             raise HTTPException(status_code=401, detail="Invalid credentials")
+        university = extract_university_domain(email)
         cursor.execute("""
             MERGE INTO UserProfiles AS target
-            USING (VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)) AS source 
-            (Email, Username, Age, State, SnapchatUsername, InstagramUsername, TinderUsername, is_premium, searched_count, firstName, lastName, phoneNumber)
+            USING (VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)) AS source
+            (Email, Username, Age, State, SnapchatUsername, InstagramUsername, TinderUsername, is_premium, searched_count, firstName, lastName, phoneNumber, University)
             ON target.Email = source.Email
-            WHEN MATCHED THEN 
-                UPDATE SET 
-                    Username = COALESCE(source.Username, target.Username), 
-                    Age = COALESCE(source.Age, target.Age), 
-                    State = COALESCE(source.State, target.State), 
-                    SnapchatUsername = COALESCE(source.SnapchatUsername, target.SnapchatUsername), 
-                    InstagramUsername = COALESCE(source.InstagramUsername, target.InstagramUsername), 
+            WHEN MATCHED THEN
+                UPDATE SET
+                    Username = COALESCE(source.Username, target.Username),
+                    Age = COALESCE(source.Age, target.Age),
+                    State = COALESCE(source.State, target.State),
+                    SnapchatUsername = COALESCE(source.SnapchatUsername, target.SnapchatUsername),
+                    InstagramUsername = COALESCE(source.InstagramUsername, target.InstagramUsername),
                     TinderUsername = COALESCE(source.TinderUsername, target.TinderUsername),
                     is_premium = COALESCE(source.is_premium, target.is_premium),
                     firstName = COALESCE(source.firstName, target.firstName),
                     lastName = COALESCE(source.lastName, target.lastName),
-                    phoneNumber = COALESCE(source.phoneNumber, target.phoneNumber)
+                    phoneNumber = COALESCE(source.phoneNumber, target.phoneNumber),
+                    University = COALESCE(source.University, target.University)
             WHEN NOT MATCHED THEN
-                INSERT (Email, Username, Age, State, SnapchatUsername, InstagramUsername, TinderUsername, is_premium, searched_count, firstName, lastName, phoneNumber)
-                VALUES (source.Email, source.Username, source.Age, source.State, source.SnapchatUsername, source.InstagramUsername, source.TinderUsername, source.is_premium, 0, source.firstName, source.lastName, source.phoneNumber);  -- Initialize searched_count to 0
+                INSERT (Email, Username, Age, State, SnapchatUsername, InstagramUsername, TinderUsername, is_premium, searched_count, firstName, lastName, phoneNumber, University)
+                VALUES (source.Email, source.Username, source.Age, source.State, source.SnapchatUsername, source.InstagramUsername, source.TinderUsername, source.is_premium, 0, source.firstName, source.lastName, source.phoneNumber, source.University);
         """, (
             email,
-            profile_data.username if profile_data else None, 
-            profile_data.age if profile_data else None, 
-            profile_data.state if profile_data else None, 
-            profile_data.snapchat_username if profile_data else None, 
-            profile_data.instagram_username if profile_data else None, 
-            profile_data.tinder_username if profile_data else None, 
+            profile_data.username if profile_data else None,
+            profile_data.age if profile_data else None,
+            profile_data.state if profile_data else None,
+            profile_data.snapchat_username if profile_data else None,
+            profile_data.instagram_username if profile_data else None,
+            profile_data.tinder_username if profile_data else None,
             profile_data.is_premium if profile_data else None,
             0,
             profile_data.first_name if profile_data else None,
             profile_data.last_name if profile_data else None,
-            profile_data.phone_number if profile_data else None
+            profile_data.phone_number if profile_data else None,
+            university
         ))
 
         conn.commit()
@@ -527,6 +548,8 @@ def set_user_profile(user_profile: UserProfileRequest):
 
 @app.post("/register",response_model=Token)
 def register_user(user: User):
+    if not extract_university_domain(user.email):
+        raise HTTPException(status_code=400, detail="Registration requires a .edu university email address.")
     hashed_password = bcrypt.hashpw(user.password.encode('utf-8'), bcrypt.gensalt())
     try:
         conn = get_conn()
@@ -736,8 +759,8 @@ def fetch_user_profile(email: str):
     cursor = conn.cursor()
 
     query = """
-        SELECT UserID, Username, Age, State, SnapchatUsername, InstagramUsername, TinderUsername, Email, 
-               Previously_Searched, is_premium, searched_count, firstName, lastName, phoneNumber, isPremiumFixed, is_verified
+        SELECT UserID, Username, Age, State, SnapchatUsername, InstagramUsername, TinderUsername, Email,
+               Previously_Searched, is_premium, searched_count, firstName, lastName, phoneNumber, isPremiumFixed, is_verified, University
         FROM dbo.UserProfiles
         WHERE Email = ?
     """
@@ -765,8 +788,9 @@ def fetch_user_profile(email: str):
             first_name=row.firstName if row.firstName else "",
             last_name=row.lastName if row.lastName else "",
             phone_number=row.phoneNumber if row.phoneNumber else "",
-            is_premium_fixed=row.isPremiumFixed if row.isPremiumFixed is not None else False,  # New field
-            is_verified = row.is_verified if row.is_verified is not None else False
+            is_premium_fixed=row.isPremiumFixed if row.isPremiumFixed is not None else False,
+            is_verified=row.is_verified if row.is_verified is not None else False,
+            university=row.University if row.University else ""
         )
     else:
         raise HTTPException(status_code=404, detail="User profile not found")
@@ -838,13 +862,14 @@ async def report_user(
             raise HTTPException(status_code=401, detail="Invalid token")
         conn = get_conn()
         cursor = conn.cursor()
-        cursor.execute("SELECT ID, Username FROM UserProfiles WHERE Email = ?", (reporter_email,))
+        cursor.execute("SELECT ID, Username, University FROM UserProfiles WHERE Email = ?", (reporter_email,))
         reporter_row = cursor.fetchone()
         if not reporter_row:
             raise HTTPException(status_code=404, detail="reporter username is not found")
 
         reporter_id = reporter_row[0]
         reporter_username = reporter_row[1]
+        reporter_university = reporter_row[2] or extract_university_domain(reporter_email)
         platform = platform.lower()
         valid_platforms = ["snapchat", "instagram", "tinder"]
         if platform not in valid_platforms:
@@ -945,10 +970,10 @@ async def report_user(
             extracted_text_str = ""
 
         cursor.execute("""
-            INSERT INTO Reports (Reported_Username, Reporter_Username, Report_Cause, Report_Date, Report_Description, Platform, Extracted_Text, Is_Verified, Views)
+            INSERT INTO Reports (Reported_Username, Reporter_Username, Report_Cause, Report_Date, Report_Description, Platform, Extracted_Text, Is_Verified, Views, Reporter_University)
             OUTPUT INSERTED.ID
-            VALUES (?, ?, ?, GETDATE(), ?, ?, ?, 0, 0)
-        """, (reported_username, reporter_username, report_cause, report_description, platform.capitalize(), extracted_text_str))
+            VALUES (?, ?, ?, GETDATE(), ?, ?, ?, 0, 0, ?)
+        """, (reported_username, reporter_username, report_cause, report_description, platform.capitalize(), extracted_text_str, reporter_university))
 
         report_id_row = cursor.fetchone()
         if report_id_row is None:
@@ -1280,28 +1305,52 @@ def get_reports_page(
         limit = min(limit, 50)
         offset = max(offset, 0)
 
-        cursor.execute("SELECT ID FROM UserProfiles WHERE Email = ?", user_email)
+        cursor.execute("SELECT ID, University FROM UserProfiles WHERE Email = ?", user_email)
         user_row = cursor.fetchone()
         user_profile_id = user_row[0] if user_row else None
+        user_university = (user_row[1] if user_row else None) or extract_university_domain(user_email)
 
-        cursor.execute(
-            """
-            SELECT r.ID, r.Reported_Username, r.Reporter_Username, r.Report_Cause,
-                   r.Report_Date, r.Report_Description, r.Platform, r.Is_Verified, r.Views,
-                   (SELECT COUNT(*) FROM ReportUpvotes ru WHERE ru.ReportID = r.ID) AS Upvote_Count,
-                   (SELECT COUNT(*) FROM ReportComments rc WHERE rc.ReportID = r.ID) AS Comment_Count,
-                   CASE WHEN EXISTS (
-                       SELECT 1 FROM ReportUpvotes ru2
-                       WHERE ru2.ReportID = r.ID AND ru2.UserProfileID = ?
-                   ) THEN 1 ELSE 0 END AS User_Upvoted
-            FROM Reports r
-            ORDER BY r.Report_Date DESC, r.ID DESC
-            OFFSET ? ROWS FETCH NEXT ? ROWS ONLY
-            """,
-            user_profile_id,
-            offset,
-            limit
-        )
+        if user_university:
+            cursor.execute(
+                """
+                SELECT r.ID, r.Reported_Username, r.Reporter_Username, r.Report_Cause,
+                       r.Report_Date, r.Report_Description, r.Platform, r.Is_Verified, r.Views,
+                       (SELECT COUNT(*) FROM ReportUpvotes ru WHERE ru.ReportID = r.ID) AS Upvote_Count,
+                       (SELECT COUNT(*) FROM ReportComments rc WHERE rc.ReportID = r.ID) AS Comment_Count,
+                       CASE WHEN EXISTS (
+                           SELECT 1 FROM ReportUpvotes ru2
+                           WHERE ru2.ReportID = r.ID AND ru2.UserProfileID = ?
+                       ) THEN 1 ELSE 0 END AS User_Upvoted
+                FROM Reports r
+                WHERE r.Reporter_University = ?
+                ORDER BY r.Report_Date DESC, r.ID DESC
+                OFFSET ? ROWS FETCH NEXT ? ROWS ONLY
+                """,
+                user_profile_id,
+                user_university,
+                offset,
+                limit
+            )
+        else:
+            # Legacy accounts without a .edu email see all reports
+            cursor.execute(
+                """
+                SELECT r.ID, r.Reported_Username, r.Reporter_Username, r.Report_Cause,
+                       r.Report_Date, r.Report_Description, r.Platform, r.Is_Verified, r.Views,
+                       (SELECT COUNT(*) FROM ReportUpvotes ru WHERE ru.ReportID = r.ID) AS Upvote_Count,
+                       (SELECT COUNT(*) FROM ReportComments rc WHERE rc.ReportID = r.ID) AS Comment_Count,
+                       CASE WHEN EXISTS (
+                           SELECT 1 FROM ReportUpvotes ru2
+                           WHERE ru2.ReportID = r.ID AND ru2.UserProfileID = ?
+                       ) THEN 1 ELSE 0 END AS User_Upvoted
+                FROM Reports r
+                ORDER BY r.Report_Date DESC, r.ID DESC
+                OFFSET ? ROWS FETCH NEXT ? ROWS ONLY
+                """,
+                user_profile_id,
+                offset,
+                limit
+            )
 
         reports = cursor.fetchall()
 
@@ -1322,7 +1371,10 @@ def get_reports_page(
                 "User_Upvoted": bool(report.User_Upvoted)
             })
 
-        cursor.execute("SELECT COUNT(*) FROM Reports")
+        if user_university:
+            cursor.execute("SELECT COUNT(*) FROM Reports WHERE Reporter_University = ?", user_university)
+        else:
+            cursor.execute("SELECT COUNT(*) FROM Reports")
         total_count = cursor.fetchone()[0]
 
         return {
