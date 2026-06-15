@@ -28,6 +28,7 @@ import mailtrap as mt
 import secrets
 import smtplib
 
+
 logging.basicConfig(level=logging.INFO)
 
 sending_email = "hawkeyehelp.noreply@gmail.com"
@@ -50,11 +51,8 @@ ocr_endpoint = "https://hawkeye-cv-test2-hanavmodasiya.cognitiveservices.azure.c
 frame_output_dir = "frames"
 CONTAINER_NAME_IG = "instagram-sessions"
 BLOB_NAME_IG = "sessionfile"
-
 blob_service_client = BlobServiceClient.from_connection_string(connection_string_blob)
-
 client = ApifyClient(os.getenv("APIFY_API"))
-
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="login")
 
 
@@ -103,7 +101,6 @@ def load_cookies():
 
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error processing cookies: {str(e)}")
-
 
 def download_session_from_blob():
     """Downloads the Instagram session file from Azure Blob Storage"""
@@ -270,6 +267,7 @@ def get_full_name_instagram_2(username, proxy):
         return None, None, f"Error: An unexpected error occurred - {str(e)}"
 
 
+#pydantic input/output formats
 
 class Person(BaseModel):
     first_name: str
@@ -278,9 +276,6 @@ class Person(BaseModel):
 class User(BaseModel):
     email: Union[str, None] = None
     password: Union[str, None] = None
-
-
-
 
 class Token(BaseModel):
     access_token: str
@@ -318,18 +313,21 @@ class UserProfileResponse(BaseModel):
     first_name: str = ""
     last_name: str = ""
     phone_number: str = ""
-    is_premium_fixed: bool  # New field
+    is_premium_fixed: bool
     is_verified: bool
-
 
 class ReportRequest(BaseModel):
     reported_username: str
     report_cause: str
     report_description: str
-    platform: str  # Add platform field here
+    platform: str
 
+class VerifyEmailRequest(BaseModel):
+    token: str
 
-# Update the connection string with the new admin username and password
+class DeleteAccountRequest(BaseModel):
+    token: str
+
 connection_string = (
     "Driver={ODBC Driver 18 for SQL Server};"
     "Server=tcp:hawkeye-server-test.database.windows.net,1433;"
@@ -351,13 +349,12 @@ app = FastAPI()
 def health_check():
     return {"status": "success", "message": "Server is reachable"}
 
-@app.post("/get_instagram_name")
-def get_instagram_name(request: UsernameRequest):
-    """Endpoint for fetching Instagram profile information."""
-    first_name, last_name, error = get_full_name_instagram_with_cookies(request.username, request.proxy)
-    if error:
-        raise HTTPException(status_code=400, detail=error)
-    return {"first_name": first_name, "last_name": last_name}
+# @app.post("/get_instagram_name")
+# def get_instagram_name(request: UsernameRequest):
+#     first_name, last_name, error = get_full_name_instagram_with_cookies(request.username, request.proxy)
+#     if error:
+#         raise HTTPException(status_code=400, detail=error)
+#     return {"first_name": first_name, "last_name": last_name}
 
 
 def create_refresh_token(data: dict, expires_delta: timedelta = timedelta(days=7)):
@@ -370,13 +367,10 @@ def create_refresh_token(data: dict, expires_delta: timedelta = timedelta(days=7
 @app.post("/refresh-token")
 def refresh_token(refresh_token: str):
     try:
-        # Verify the refresh token
         payload = jwt.decode(refresh_token, REFRESH_SECRET_KEY, algorithms=[ALGORITHM])
         user_email = payload.get("sub")
         if not user_email:
             raise HTTPException(status_code=401, detail="Invalid token")
-        
-        # Generate a new access token
         access_token = create_access_token(data={"sub": user_email})
         return {"access_token": access_token}
     
@@ -386,12 +380,11 @@ def refresh_token(refresh_token: str):
         raise HTTPException(status_code=401, detail="Invalid refresh token")
 
 
-def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
+def create_access_token(data: dict, expires_delta:Optional[timedelta] = None):
     to_encode = data.copy()
-    if expires_delta:  # Add expiration if a timedelta is provided
-        expire = datetime.utcnow() + expires_delta
+    if expires_delta:
+        expire = datetime.utcnow()+expires_delta
         to_encode.update({"exp": expire})
-    # Otherwise, do not include the "exp" claim, making the token never expire
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
 
@@ -435,17 +428,17 @@ def root():
         print(f"Error: {e}")
     return {"message": "Person API root"}
 
-# instagram script
-def test_proxy(proxy):
-    try:
-        response = requests.get("https://httpbin.org/ip", proxies={"http": proxy, "https": proxy})
-        return response.json()
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Proxy test failed: {str(e)}")
+# # instagram script
+# def test_proxy(proxy):
+#     try:
+#         response = requests.get("https://httpbin.org/ip", proxies={"http": proxy, "https": proxy})
+#         return response.json()
+#     except Exception as e:
+#         raise HTTPException(status_code=500, detail=f"Proxy test failed: {str(e)}")
 
-@app.post("/test_proxy")
-def proxy_test(request: UsernameRequest):
-    return test_proxy(request.proxy)
+# @app.post("/test_proxy")
+# def proxy_test(request: UsernameRequest):
+#     return test_proxy(request.proxy)
 
 
 
@@ -461,32 +454,23 @@ def login_user(user: User):
             raise HTTPException(status_code=401, detail="Invalid credentials")
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Error logging in: {str(e)}")
-
-    # Generate access and refresh tokens
     access_token = create_access_token(data={"sub": user.email})
     refresh_token = create_refresh_token(data={"sub": user.email})
     
-    return {
-        "access_token": access_token, 
-        "refresh_token": refresh_token,  # Include refresh token
-        "token_type": "bearer"
+    return {"access_token": access_token, "refresh_token": refresh_token,"token_type": "bearer"
     }
 
 @app.post("/set-profile")
 def set_user_profile(user_profile: UserProfileRequest):
     try:
-        # Check for email in user payload to proceed
         if not user_profile.user or not user_profile.user.email:
             raise HTTPException(status_code=422, detail="Email is required.")
-        
         email = user_profile.user.email
         password = user_profile.user.password if user_profile.user else None
         profile_data = user_profile.profile if user_profile.profile else None
         
         conn = get_conn()
         cursor = conn.cursor()
-
-        # Ensure the user exists and validate credentials if password is provided
         cursor.execute("SELECT * FROM Users WHERE Email = ?", email)
         db_user = cursor.fetchone()
         
@@ -495,8 +479,6 @@ def set_user_profile(user_profile: UserProfileRequest):
 
         if password and not bcrypt.checkpw(password.encode('utf-8'), db_user.HashedPassword.encode('utf-8')):
             raise HTTPException(status_code=401, detail="Invalid credentials")
-
-        # Prepare values for SQL query, using None where fields are missing
         cursor.execute("""
             MERGE INTO UserProfiles AS target
             USING (VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)) AS source 
@@ -533,18 +515,14 @@ def set_user_profile(user_profile: UserProfileRequest):
         ))
 
         conn.commit()
-        return {"message": "Profile updated successfully"}
+        return {"message": "profile made or updated..."}
         
     except Exception as e:
-        import traceback
-        traceback.print_exc()  # Log the full traceback for better error visibility
-        raise HTTPException(status_code=400, detail=f"Error setting profile: {str(e)}")
+        # import traceback
+        # traceback.print_exc()
+        raise HTTPException(status_code=400, detail=f"profile error: {e}")
 
-
-
-
-
-@app.post("/register", response_model=Token)
+@app.post("/register",response_model=Token)
 def register_user(user: User):
     hashed_password = bcrypt.hashpw(user.password.encode('utf-8'), bcrypt.gensalt())
     try:
@@ -560,7 +538,8 @@ def register_user(user: User):
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Error creating user: {str(e)}")
 
-    # Generate access and refresh tokens
+
+    #repeat logiin process from just same as /login
     access_token = create_access_token(data={"sub": user.email})
     refresh_token = create_refresh_token(data={"sub": user.email})
     try:
@@ -576,14 +555,11 @@ def register_user(user: User):
         client = mt.MailtrapClient(token=os.getenv("MAILTRAP_TOKEN"))
         response = client.send(mail)
     except Exception as e:
-        return JSONResponse(status_code=404, content={"detail": f"Username does not exist: {e}"})
+        return JSONResponse(status_code=404, content={"detail": f"username doesn't exist: {e}"})
     print(response)
 
     return {
-        "access_token": access_token, #dfsdf
-        "refresh_token": refresh_token,  # Include refresh token
-        "token_type": "bearer"
-    } 
+        "access_token": access_token,"refresh_token": refresh_token,"token_type": "bearer"} 
 
 @app.post("/send-email-verification", dependencies=[Depends(get_current_user)])
 def send_email_verification(user_email: str = Depends(get_current_user)):
@@ -592,15 +568,16 @@ def send_email_verification(user_email: str = Depends(get_current_user)):
         cursor = conn.cursor()
         verification_token = secrets.token_urlsafe(32)
         last_verification_code_date = datetime.now()
-
-        # Update the existing user's verification code and date
         cursor.execute("""
             UPDATE Users 
             SET last_verification_code = ?, last_verification_code_date = ? 
-            WHERE Email = ?
-        """, (verification_token, last_verification_code_date, user_email))
+            WHERE Email = ? """, (verification_token, last_verification_code_date, user_email))
+        
+        # cursor.execute("""
+        # UPDATE Users 
+        # SET last_verification_code = ?, last_verification_code_date = ? 
+        # WHERE Email = ? """, (verification_token, last_verification_code_date, user_email))
         conn.commit()
-
         try:
             verification_url = f"https://hawkeye-backend-python-test2-hwfugva4aacwhggz.westus-01.azurewebsites.net/verify-email?token={verification_token}"
             mail = mt.Mail(
@@ -615,15 +592,13 @@ def send_email_verification(user_email: str = Depends(get_current_user)):
             response = client.send(mail)
         except Exception as e:
             return JSONResponse(status_code=404, content={"detail": f"Failed to send email: {e}"})
-
-        return {"message": "Verification email sent successfully. Please check your inbox."}
-
+        return {"message": "Check inbox for verificiation email."}
+    
+        #     except Exception as e:
+        #     return JSONResponse(status_code=404, content={"detail": f"Failed to send email: {e}"})
+        # # return {"message": "Check inbox for verificiation email."}
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Error sending verification email: {str(e)}")
-
-
-class VerifyEmailRequest(BaseModel):
-    token: str
+        raise HTTPException(status_code=400, detail=f"error sending verification email: {str(e)}")
 
 @app.get("/verify-email")
 def verify_email(token: str = Query(..., description="Verification token")):
@@ -665,8 +640,6 @@ def verify_email(token: str = Query(..., description="Verification token")):
     
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error verifying email: {str(e)}")
-class DeleteAccountRequest(BaseModel):
-    token: str
 
 @app.post("/request-account-deletion", dependencies=[Depends(get_current_user)])
 def request_account_deletion(user_email: str = Depends(get_current_user)):
@@ -798,14 +771,8 @@ def fetch_user_profile(email: str):
 
 INSTA_ACTOR_ID = "apify/instagram-profile-scraper"
 
-def fetch_profiles_insta(
-    usernames: List[str],
-    include_about: bool = False,
-    timeout_secs: int = 30
-) -> List[Dict[str, Any]]:
-    """
-    Runs Apify Instagram profile searcher and returns parsed results.
-    """
+def fetch_profiles_insta(usernames: List[str], include_about: bool = False, timeout_secs: int = 30 ) -> List[Dict[str, Any]]:
+
 
     # print(os.getenv("APIFY_API"))
     client = ApifyClient(os.getenv("APIFY_API"))
@@ -820,24 +787,18 @@ def fetch_profiles_insta(
             run_input=run_input,
             timeout_secs=timeout_secs
         )
-
         dataset_id = run["defaultDatasetId"]
-
-        results = list(
-            client.dataset(dataset_id).iterate_items()
-        )
-
+        results = list(client.dataset(dataset_id).iterate_items())
         return results
 
     except ApifyApiError as e:
         return f"Apify API error: {e}"
-
     except Exception as e:
         return "Unexpected error while fetchinjg profiles"
 
 
 
-logger = logging.getLogger(__name__)
+# logger = logging.getLogger(__name__)
 
 
 def get_profiles_insta(usernames: list[str]):
@@ -845,15 +806,15 @@ def get_profiles_insta(usernames: list[str]):
         results = fetch_profiles_insta(usernames)
         return {"success": True, "data": results}
     except Exception:
-        return ("Instagram lookup failed")
+        return (" failed")
 
 
 
 #Searching routes
 
-@app.get("/searchInstagramTest/{username}")
-def search_instagram_test(username: str):
-    return {"user_data": fetch_profiles_insta([username])}
+# @app.get("/searchInstagramTest/{username}")
+# def search_instagram_test(username: str):
+#     return {"user_data": fetch_profiles_insta([username])}
 
 
 
@@ -864,31 +825,26 @@ async def report_user(
     report_cause: str = Form(...),
     report_description: str = Form(...),
     platform: str = Form(...),
-    video: Optional[UploadFile] = File(None),  # Make video optional
+    video: Optional[UploadFile] = File(None),
     token: str = Depends(oauth2_scheme)
 ):
     try:
-        # Step 1: Extract the reporter's email from the authenticated token
         payload = verify_token(token)
         reporter_email = payload.get("sub")
         if not reporter_email:
             raise HTTPException(status_code=401, detail="Invalid token")
-
-        # Step 2: Fetch the reporter's username from the UserProfiles table
         conn = get_conn()
         cursor = conn.cursor()
         cursor.execute("SELECT Username FROM UserProfiles WHERE Email = ?", (reporter_email,))
         reporter_row = cursor.fetchone()
         if not reporter_row:
-            raise HTTPException(status_code=404, detail="Reporter not found")
+            raise HTTPException(status_code=404, detail="reporter username is not found")
 
         reporter_username = reporter_row[0]
-
-        # Step 3: Validate platform input
         platform = platform.lower()
         valid_platforms = ["snapchat", "instagram", "tinder"]
         if platform not in valid_platforms:
-            raise HTTPException(status_code=400, detail="Invalid platform. Use 'snapchat' or 'instagram'.")
+            raise HTTPException(status_code=400, detail="use 'snapchat' or 'instagram'. Case is sensitive!!")
 
         first_name = ""
         last_name = ""
@@ -899,8 +855,6 @@ async def report_user(
             first_name = first_name_temp
             last_name = last_name_temp
 
-
-        
         if platform == "instagram":
             try:
 
@@ -927,25 +881,18 @@ async def report_user(
 
         if image_link == None:
             image_link = "na"
-        # Step 5: Ensure the directory for video files exists if video is provided
         video_path = None
         if video:
             video_dir = "temp_videos"
             if not os.path.exists(video_dir):
                 os.makedirs(video_dir)
-
-            # Step 6: Save the video locally
             video_path = f"{video_dir}/{reported_username}_{datetime.now().strftime('%Y%m%d-%H%M%S')}.mp4"
             with open(video_path, "wb") as f:
                 f.write(await video.read())
-
-            # Step 7: Extract text from the video frames
             extracted_text = process_video(video_path, frame_interval=120)
 
         else:
-            extracted_text = ""  # If no video, no text extraction is done
-
-        # Step 8: Prepare the report data
+            extracted_text = ""
         report_data = {
             "reported_username": reported_username,
             "report_cause": report_cause,
@@ -959,20 +906,14 @@ async def report_user(
             "last_name": last_name,
             "image_link": image_link
         }
-
-        # Step 9: Upload report data and video to Azure Blob Storage if video exists
         if video_path:
             with open(video_path, "rb") as video_file:
                 upload_report_to_blob(report_data, video_file)
-            # Clean up: Remove the local video file after upload
             if os.path.exists(video_path):
                 os.remove(video_path)
         else:
             upload_report_to_blob_without_video(report_data)
-        
-
-        return {"message": "Report has been submitted for validation"}
-
+        return {"message": "report submitted. It is currently under validation."}
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Error submitting report: {str(e)}")
 
@@ -982,14 +923,11 @@ async def report_user(
 def report_user_admin(blob_entry_name: str = Form(...)):
     try:
         logging.info(f"Received request to process blob entry: {blob_entry_name}")
-
-        # Validate input early
         if not blob_entry_name:
             logging.error("Input error: Blob entry name is missing")
             raise HTTPException(status_code=400, detail="Blob entry name is required")
         blob_entry_name = blob_entry_name.strip()
 
-        # Step 1: Access the blob metadata
         container_name = "reports-to-be-validated"
         logging.info(f"Attempting to access blob in container {container_name} with entry name {blob_entry_name}")
         logging.info(f"Blob entry to be fetched: '{blob_entry_name}'")
@@ -1001,19 +939,20 @@ def report_user_admin(blob_entry_name: str = Form(...)):
             raise HTTPException(status_code=404, detail="Blob entry not found")
         
         logging.info(f"Blob entry {blob_entry_name} found. Fetching metadata.")
-        
-        # Fetch metadata from the blob
         blob_metadata = blob_client.download_blob().readall()
-        blob_metadata = json.loads(blob_metadata.decode('utf-8'))  # Convert byte data to JSON
+        blob_metadata = json.loads(blob_metadata.decode('utf-8'))
 
-        # Ensure metadata is present
+        # logging.info(f"Attempting to access blob in container {container_name} with entry name {blob_entry_name}")
+        # logging.info(f"Blob entry to be fetched: '{blob_entry_name}'")
+
+        # blob_client = blob_service_client.get_blob_client(container_name, blob_entry_name + "/metadata.json")
+
         if not blob_metadata:
-            logging.error(f"Metadata for blob entry {blob_entry_name} is missing")
-            raise HTTPException(status_code=400, detail="Metadata is missing for the specified blob entry")
+            logging.error(f"Metadata for the blob entry is messing")
+            raise HTTPException(status_code=400, detail="Metadata for the blob entry is messing")
 
         logging.info(f"Blob metadata retrieved: {blob_metadata}")
 
-        # Extract necessary fields from metadata
         reported_username = blob_metadata.get("reported_username")
         report_cause = blob_metadata.get("report_cause")
         report_description = blob_metadata.get("report_description")
@@ -1025,26 +964,21 @@ def report_user_admin(blob_entry_name: str = Form(...)):
         last_name = blob_metadata.get("last_name")
         image_link = blob_metadata.get("image_link")
 
-        # Check for required fields in metadata
         if not all([reported_username, report_cause, platform, reporter_username]):
             logging.error(f"Incomplete metadata in blob entry {blob_entry_name}")
             raise HTTPException(status_code=400, detail="Incomplete metadata in blob")
 
         logging.info(f"All required metadata fields are present for {reported_username}. Proceeding to validation.")
 
-        # Step 2: Validate platform input
         platform = platform.lower()
         valid_platforms = ["snapchat", "instagram", "tinder"]
         if platform not in valid_platforms:
             logging.error(f"Invalid platform: {platform}")
             raise HTTPException(status_code=400, detail="Invalid platform. Use 'snapchat', 'instagram', or 'tinder'.")
         
-        logging.info(f"Platform {platform} is valid. Connecting to database.")
-
-        # Step 3: Connect to the database and get reporter's ID
+        logging.info(f"Platform {platform} is valid..")
         conn = get_conn()
         cursor = conn.cursor()
-
         cursor.execute("SELECT ID FROM UserProfiles WHERE Username = ?", reporter_username)
         reporter_row = cursor.fetchone()
         if not reporter_row:
@@ -1054,7 +988,7 @@ def report_user_admin(blob_entry_name: str = Form(...)):
         reporter_id = reporter_row[0]
         logging.info(f"Reporter ID retrieved: {reporter_id}")
 
-        # Step 4: Determine the platform-specific table and fields
+        #change up
         if platform == "snapchat":
             table_name = "ReportedUsersSnapchat"
             first_name_field = "Snapchat_Account_FirstName"
@@ -1096,7 +1030,10 @@ def report_user_admin(blob_entry_name: str = Form(...)):
                     if full_name:
                         name_parts = full_name.split(" ")
                         first_name_temp = name_parts[0]
-                        last_name_temp = name_parts[1] if len(name_parts) > 1 else ""
+                        if len(name_parts) > 1:
+                            last_name_temp = name_parts[1]
+                        else:
+                            last_name_temp =  ""
                     
                     first_name = first_name_temp
                     last_name = last_name_temp
@@ -1110,8 +1047,6 @@ def report_user_admin(blob_entry_name: str = Form(...)):
             #     last_name = last_name_temp
 
         logging.info(f"Table determined: {table_name}")
-
-        # Step 5: Check if the reported username already exists in the platform-specific table
         cursor.execute(f"SELECT ID, Report_Counts, {first_name_field}, {last_name_field} FROM {table_name} WHERE Username = ?", reported_username)
         existing_user = cursor.fetchone()
 
@@ -1141,14 +1076,14 @@ def report_user_admin(blob_entry_name: str = Form(...)):
                 raise HTTPException(status_code=500, detail="Failed to retrieve User ID")
             user_id = new_user_id_row[0]
             logging.info(f"Inserted new user {reported_username} into {table_name}")
-
-        # Step 6: Concatenate extracted text entries into a single string
         if extracted_text_list:
             extracted_text_str = "\n".join([f"Frame {entry['frame']}: {entry['text']}" for entry in extracted_text_list])
         else:
             extracted_text_str = ""
 
-        logging.info(f"Concatenated extracted text: {extracted_text_str}")
+        # logging.info(f"Concatenated extracted text: {extracted_text_str}")
+        # logging.info(f"Here1")
+    
 
         # Step 7: Insert the report into the Reports table with the concatenated extracted_text
         cursor.execute("""
@@ -1157,20 +1092,19 @@ def report_user_admin(blob_entry_name: str = Form(...)):
             VALUES (?, ?, ?, GETDATE(), ?, ?, ?)
         """, (reported_username, reporter_username, report_cause, report_description, platform.capitalize(), extracted_text_str))
 
+        # logging.info(f"Here2")
+
         report_id_row = cursor.fetchone()
         if report_id_row is None:
             logging.error("Failed to retrieve Report ID after inserting the report")
             raise HTTPException(status_code=500, detail="Failed to retrieve Report ID")
         report_id = report_id_row[0]
         logging.info(f"Report ID {report_id} created for {reported_username}")
-
-        # Step 8: Link the report to the user
         cursor.execute(f"INSERT INTO ReportedUsersReports ({foreign_key_column}, ReportID, UserReportingID) VALUES (?, ?, ?)", (user_id, report_id, reporter_id))
         logging.info(f"Linked report ID {report_id} to user ID {user_id}")
 
         conn.commit()
 
-        # Step 9: Delete the corresponding blob folder
         deleted = delete_blob_folder(container_name, blob_entry_name)
         if not deleted:
             logging.error(f"Failed to delete blob folder {blob_entry_name}")
@@ -1178,7 +1112,7 @@ def report_user_admin(blob_entry_name: str = Form(...)):
         
         logging.info(f"Blob entry {blob_entry_name} deleted successfully.")
         
-
+    #send email confirming report was validated
         mail = mt.Mail(
             sender=mt.Address(email="noresponse@hawkeyeappus.com", name="Hawkeye Verifications"),
             to=[mt.Address(email=reporter_email)],
@@ -1275,16 +1209,12 @@ def reject_report_admin(blob_entry_name: str = Form(...), description: str = For
 @app.post("/checkBlob")
 async def check_blob(blob_entry_name: str = Form(...)):
     try:
-        # Define the container name
         container_name = "reports-to-be-validated"
-
-        # Log the blob name being checked
         logging.info(f"Checking if blob exists: {blob_entry_name}")
-        
-        # Get the blob client
+
+
         blob_client = blob_service_client.get_blob_client(container_name, blob_entry_name.strip())
 
-        # Check if the blob exists
         if blob_client.exists():
             logging.info(f"Blob {blob_entry_name} found.")
             return {"message": f"Blob '{blob_entry_name}' was found."}
@@ -1310,7 +1240,6 @@ def get_reports_by_username(platform: str, reported_username: str, user_email: s
     try:
         conn = get_conn()
         cursor = conn.cursor()
-
         platform = platform.lower()
         valid_platforms = ["snapchat", "instagram", "tinder"]
         if platform not in valid_platforms:
@@ -1325,24 +1254,18 @@ def get_reports_by_username(platform: str, reported_username: str, user_email: s
         elif platform == "tinder":
             table_name = "ReportedUsersTinder"
             foreign_key_column = "TinderUserID"
-
         cursor.execute(f"SELECT ID FROM {table_name} WHERE Username = ?", reported_username)
         user_row = cursor.fetchone()
-
         if not user_row:
             return {"message": "User not found"}
-
         user_id = user_row[0]
 
         cursor.execute(f"SELECT ReportID FROM ReportedUsersReports WHERE {foreign_key_column} = ?", user_id)
         report_ids = [row[0] for row in cursor.fetchall()]
-
         if not report_ids:
             return {"message": "No reports found for this user"}
-
         cursor.execute(f"SELECT * FROM Reports WHERE ID IN ({','.join('?' * len(report_ids))})", *report_ids)
         reports = cursor.fetchall()
-
         reports_data = []
         for report in reports:
             reports_data.append({
@@ -1353,8 +1276,6 @@ def get_reports_by_username(platform: str, reported_username: str, user_email: s
                 "Report_Date": report.Report_Date,
                 "Report_Description": report.Report_Description
             })
-
-        # Retrieve first name, last name, and image_link
         cursor.execute(
             f"SELECT {platform.capitalize()}_Account_FirstName, {platform.capitalize()}_Account_LastName, image_link FROM {table_name} WHERE Username = ?",
             reported_username
@@ -1371,46 +1292,89 @@ def get_reports_by_username(platform: str, reported_username: str, user_email: s
 
         if user_profile:
             previously_searched = user_profile[0].split(',') if user_profile[0] else []
-
-            # Updated entry including image_link
             search_entry = f"{reported_username}|{platform}|{reported_firstname}|{reported_lastname}|{image_link}"
-
             if search_entry in previously_searched:
                 previously_searched.remove(search_entry)
-
             if len(previously_searched) >= 10:
                 previously_searched = previously_searched[:9]
-
             previously_searched.insert(0, search_entry)
-
             updated_searched = ','.join(previously_searched)
+
+        # searched_count = previously_searched[1] if previously_searched[1] is not None else 0
 
             searched_count = user_profile[1] if user_profile[1] is not None else 0
             searched_count += 1
-
             cursor.execute(
                 "UPDATE UserProfiles SET Previously_Searched = ?, searched_count = ? WHERE Email = ?",
-                updated_searched, searched_count, user_email
-            )
+                updated_searched, searched_count, user_email)
         else:
             updated_searched = f"{reported_username}|{platform}|{reported_firstname}|{reported_lastname}|{image_link}"
             searched_count = 1
 
             cursor.execute(
                 "UPDATE UserProfiles SET Previously_Searched = ?, searched_count = ? WHERE Email = ?",
-                updated_searched, searched_count, user_email
-            )
-
+                updated_searched, searched_count, user_email)
         conn.commit()
+        return {
+            "reports": reports_data,"reported_user_firstname": reported_firstname,"reported_user_lastname": reported_lastname }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error retrieving reports: {str(e)}")
+
+
+@app.get("/getReportsPage", dependencies=[Depends(get_current_user)])
+def get_reports_page(
+    limit: int = 50,
+    offset: int = 0,
+    user_email: str = Depends(get_current_user)
+):
+    try:
+        conn = get_conn()
+        cursor = conn.cursor()
+
+        limit = min(limit, 50)  # never allow more than 50 at once
+        offset = max(offset, 0)
+
+        cursor.execute(
+            """
+            SELECT *
+            FROM Reports
+            ORDER BY Report_Date DESC, ID DESC
+            OFFSET ? ROWS FETCH NEXT ? ROWS ONLY
+            """,
+            offset,
+            limit
+        )
+
+        reports = cursor.fetchall()
+
+        reports_data = []
+        for report in reports:
+            reports_data.append({
+                "ID": report.ID,
+                "Reported_Username": report.Reported_Username,
+                "Reporter_Username": report.Reporter_Username,
+                "Report_Cause": report.Report_Cause,
+                "Report_Date": report.Report_Date,
+                "Report_Description": report.Report_Description
+            })
+
+        cursor.execute("SELECT COUNT(*) FROM Reports")
+        total_count = cursor.fetchone()[0]
 
         return {
             "reports": reports_data,
-            "reported_user_firstname": reported_firstname,
-            "reported_user_lastname": reported_lastname
+            "limit": limit,
+            "offset": offset,
+            "next_offset": offset + limit if offset + limit < total_count else None,
+            "has_more": offset + limit < total_count,
+            "total_count": total_count
         }
 
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Error retrieving reports: {str(e)}")
+        raise HTTPException(
+            status_code=400,
+            detail=f"Error retrieving reports: {str(e)}"
+        )
 
 
 @app.get("/getPreviouslySearched", dependencies=[Depends(get_current_user)])
@@ -1418,18 +1382,14 @@ def get_previously_searched(user_email: str = Depends(get_current_user)):
     try:
         conn = get_conn()
         cursor = conn.cursor()
-
         cursor.execute("SELECT Previously_Searched FROM UserProfiles WHERE Email = ?", user_email)
         user_profile = cursor.fetchone()
-
         if user_profile and user_profile[0]:
             previously_searched_raw = user_profile[0].split(',')
 
             previously_searched = []
-
             for search_item in previously_searched_raw:
                 parts = search_item.split('|')
-
                 if len(parts) == 5:
                     username, platform, first_name, last_name, image_link = parts
                     previously_searched.append({
@@ -1439,7 +1399,6 @@ def get_previously_searched(user_email: str = Depends(get_current_user)):
                         "last_name": last_name,
                         "image_link": image_link
                     })
-
                 elif len(parts) == 4:
                     username, platform, first_name, last_name = parts
                     previously_searched.append({
@@ -1449,7 +1408,6 @@ def get_previously_searched(user_email: str = Depends(get_current_user)):
                         "last_name": last_name,
                         "image_link": None
                     })
-
                 elif len(parts) == 2:
                     username, platform = parts
                     previously_searched.append({
@@ -1459,7 +1417,6 @@ def get_previously_searched(user_email: str = Depends(get_current_user)):
                         "last_name": "Unknown",
                         "image_link": None
                     })
-
                 else:
                     previously_searched.append({
                         "username": parts[0],
@@ -1470,39 +1427,29 @@ def get_previously_searched(user_email: str = Depends(get_current_user)):
                     })
         else:
             previously_searched = []
-
-        return {"previously_searched": previously_searched}
+        return {"previousl searched": previously_searched}
 
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Error retrieving previously searched: {str(e)}")
+        raise HTTPException(status_code=400, detail=f"Error gettiing the previously searched: {str(e)}")
 
 @app.get("/getReportsByUser", dependencies=[Depends(get_current_user)])
 def get_reports_by_user(user_email: str = Depends(get_current_user)):
     try:
         conn = get_conn()
         cursor = conn.cursor()
-
-        # Get the User ID from the UserProfiles table using the email
         cursor.execute("SELECT ID FROM UserProfiles WHERE Email = ?", user_email)
         user_row = cursor.fetchone()
-        
         if not user_row:
             return {"message": "User not found"}
 
         reporter_user_id = user_row[0]
-
-        # Fetch all Report IDs linked to the user (reports submitted by this user)
         cursor.execute("SELECT ReportID FROM ReportedUsersReports WHERE UserReportingID = ?", reporter_user_id)
         report_ids = [row[0] for row in cursor.fetchall()]
         
         if not report_ids:
             return {"message": "No reports found for this user"}
-
-        # Fetch all the reports using the report IDs, along with the platform field
         cursor.execute(f"SELECT * FROM Reports WHERE ID IN ({','.join('?' * len(report_ids))})", report_ids)
         reports = cursor.fetchall()
-
-        # Format the results
         reports_data = []
         for report in reports:
             reports_data.append({
@@ -1512,7 +1459,7 @@ def get_reports_by_user(user_email: str = Depends(get_current_user)):
                 "Report_Cause": report.Report_Cause,
                 "Report_Date": report.Report_Date,
                 "Report_Description": report.Report_Description,
-                "Platform": report.Platform  # Adding platform to the response
+                "Platform": report.Platform
             })
 
         return {"reports": reports_data}
@@ -1525,14 +1472,11 @@ def search_users_by_prefix(platform: str, prefix: str):
     try:
         conn = get_conn()
         cursor = conn.cursor()
-
-        # Validate platform input
         platform = platform.lower()
         valid_platforms = ["snapchat", "instagram", "tinder"]
         if platform not in valid_platforms:
             raise HTTPException(status_code=400, detail="Invalid platform. Use 'snapchat', 'instagram', or 'tinder'.")
 
-        # Determine the correct table and columns based on the platform
         if platform == "snapchat":
             table_name = "ReportedUsersSnapchat"
             first_name_field = "Snapchat_Account_FirstName"
@@ -1545,16 +1489,12 @@ def search_users_by_prefix(platform: str, prefix: str):
             table_name = "ReportedUsersTinder"
             first_name_field = "Tinder_Account_FirstName"
             last_name_field = "Tinder_Account_LastName"
-
-        # Query to find all users whose Username starts with the prefix for the specified platform
         query = f"SELECT * FROM {table_name} WHERE Username LIKE ?"
         cursor.execute(query, prefix + '%')
         users = cursor.fetchall()
 
         if not users:
             return {"message": "No users found with the given prefix"}
-
-        # Format the result
         users_data = []
         for user in users:
             users_data.append({
@@ -1751,7 +1691,6 @@ def get_connected_tinder(token: str = Depends(oauth2_scheme)):
         raise HTTPException(status_code=400, detail=f"Error retrieving Tinder report count: {str(e)}")
 
 
-# Helper functions for processing and uploading reports
 def extract_text_from_image(image_data):
     try:
         headers = {
@@ -1760,7 +1699,6 @@ def extract_text_from_image(image_data):
         }
         params = {'language': 'en', 'detectOrientation': 'true'}
         response = requests.post(ocr_endpoint, headers=headers, params=params, data=image_data)
-
         if response.status_code != 200:
             print(f"Error: {response.status_code} - {response.text}")
             return None
@@ -1771,7 +1709,8 @@ def extract_text_from_image(image_data):
             for line in region['lines']:
                 line_text = ' '.join([word['text'] for word in line['words']])
                 extracted_text.append(line_text)
-
+            # line_text = ' '.join([word['text'] for word in region['words']])
+            # extracted_text.append(line_text)
         return " ".join(extracted_text)
 
     except Exception as e:
@@ -1790,7 +1729,6 @@ def process_video(video_path, frame_interval=120):
 
         while success:
             success, frame = video_capture.read()
-
             if success and frame_count % frame_interval == 0:
                 frame_filename = f"{frame_output_dir}/frame_{frame_count}.jpg"
                 cv2.imwrite(frame_filename, frame)
@@ -1802,12 +1740,18 @@ def process_video(video_path, frame_interval=120):
                 if text:
                     extracted_texts.append({"frame": frame_count, "text": text})
 
+        # while success:
+        #     frame = video_capture.read()
+        #     if frame_count % frame_interval == 0:
+        #         with open(frame_filename, "rb") as frame_file:
+        #             image_data = frame_file.read()
+        #         text = extract_text_from_image(image_data)
+        #         if text:
+        #             extracted_texts.append({"frame": frame_count, "text": text})
             frame_count += 1
 
         video_capture.release()
-
         return extracted_texts
-        
     except Exception as e:
         print(f"Error processing video: {str(e)}")
         return None
@@ -1817,20 +1761,17 @@ def upload_report_to_blob(report_data, video_file):
         timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         folder_name = f"{report_data['reported_username']}_{timestamp}"
 
-        # Upload metadata (JSON)
         metadata_filename = f"{folder_name}/metadata.json"
         metadata_blob = blob_service_client.get_blob_client(container=container_name, blob=metadata_filename)
         metadata_json = json.dumps(report_data, indent=4)
         metadata_blob.upload_blob(metadata_json, overwrite=True, content_settings=ContentSettings(content_type="application/json"))
         print(f"Metadata uploaded: {metadata_filename}")
-
-        # Upload the video file
         video_filename = f"{folder_name}/video.mp4"
         video_blob = blob_service_client.get_blob_client(container=container_name, blob=video_filename)
         video_blob.upload_blob(video_file, overwrite=True, content_settings=ContentSettings(content_type="video/mp4"))
         print(f"Video uploaded: {video_filename}")
 
-        print("Report uploaded successfully!")
+        print("Report uploaded successfully!??!??1?")
         
         #is it building ??
         #sdfasdf
@@ -1856,8 +1797,6 @@ def upload_report_to_blob_without_video(report_data):
     try:
         timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         folder_name = f"{report_data['reported_username']}_{timestamp}"
-
-        # Upload metadata (JSON)
         metadata_filename = f"{folder_name}/metadata.json"
         metadata_blob = blob_service_client.get_blob_client(container=container_name, blob=metadata_filename)
         metadata_json = json.dumps(report_data, indent=4)
@@ -1887,23 +1826,16 @@ def upload_report_to_blob_without_video(report_data):
 
 def delete_blob_folder(container_name: str, blob_prefix: str):
     try:
-        # Initialize the container client
         container_client = blob_service_client.get_container_client(container_name)
-        
-        # List all blobs in the container with the specified prefix (like a folder)
         blob_list = container_client.list_blobs(name_starts_with=blob_prefix)
         
-        blob_names = [blob.name for blob in blob_list]  # Collect blob names for logging
-        
-        # Log blob names to verify what is being retrieved
+        blob_names = [blob.name for blob in blob_list]
         if not blob_names:
             print(f"No blobs found for prefix {blob_prefix}")
             return False
-        
         for blob_name in blob_names:
             print(f"Found blob: {blob_name}")
             container_client.delete_blob(blob_name)
-
         print(f"All blobs under the prefix {blob_prefix} have been deleted.")
         return True
 
