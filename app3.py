@@ -580,12 +580,13 @@ def register_user(user: User):
 
         client = mt.MailtrapClient(token=os.getenv("MAILTRAP_TOKEN"))
         response = client.send(mail)
+        print(response)
     except Exception as e:
-        return JSONResponse(status_code=404, content={"detail": f"username doesn't exist: {e}"})
-    print(response)
+        logging.warning(f"Verification email failed to send for {user.email}: {e}")
 
     return {
-        "access_token": access_token,"refresh_token": refresh_token,"token_type": "bearer"} 
+        "access_token": access_token, "refresh_token": refresh_token, "token_type": "bearer"
+    }
 
 @app.post("/send-email-verification", dependencies=[Depends(get_current_user)])
 def send_email_verification(user_email: str = Depends(get_current_user)):
