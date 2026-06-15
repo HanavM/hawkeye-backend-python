@@ -328,6 +328,9 @@ class VerifyEmailRequest(BaseModel):
 class DeleteAccountRequest(BaseModel):
     token: str
 
+class CommentRequest(BaseModel):
+    comment_text: str
+
 connection_string = (
     "Driver={ODBC Driver 18 for SQL Server};"
     "Server=tcp:hawkeye-server-test.database.windows.net,1433;"
@@ -835,12 +838,13 @@ async def report_user(
             raise HTTPException(status_code=401, detail="Invalid token")
         conn = get_conn()
         cursor = conn.cursor()
-        cursor.execute("SELECT Username FROM UserProfiles WHERE Email = ?", (reporter_email,))
+        cursor.execute("SELECT ID, Username FROM UserProfiles WHERE Email = ?", (reporter_email,))
         reporter_row = cursor.fetchone()
         if not reporter_row:
             raise HTTPException(status_code=404, detail="reporter username is not found")
 
-        reporter_username = reporter_row[0]
+        reporter_id = reporter_row[0]
+        reporter_username = reporter_row[1]
         platform = platform.lower()
         valid_platforms = ["snapchat", "instagram", "tinder"]
         if platform not in valid_platforms:
@@ -848,6 +852,7 @@ async def report_user(
 
         first_name = ""
         last_name = ""
+        image_link = None
         if platform == "snapchat":
             first_name_temp, last_name_temp, image_link = get_display_name(reported_username)
             if not first_name_temp:
@@ -857,11 +862,10 @@ async def report_user(
 
         if platform == "instagram":
             try:
-
                 results_insta = get_profiles_insta([reported_username])
                 if (results_insta["success"] == False):
                     return JSONResponse(status_code=404, content={"detail": f"Username does not exist instagram"})
-                
+
                 image_link = results_insta["data"][0]["profilePicUrlHD"]
                 full_name = results_insta["data"][0]["fullName"]
 
@@ -872,15 +876,15 @@ async def report_user(
                     name_parts = full_name.split(" ")
                     first_name_temp = name_parts[0]
                     last_name_temp = name_parts[1] if len(name_parts) > 1 else ""
-                
+
                 first_name = first_name_temp
                 last_name = last_name_temp
             except Exception as e:
                 return JSONResponse(status_code=404, content={"detail": f"Username does not exist instagram, error: {e}"})
 
-
-        if image_link == None:
+        if image_link is None:
             image_link = "na"
+
         video_path = None
         if video:
             video_dir = "temp_videos"
@@ -890,105 +894,10 @@ async def report_user(
             with open(video_path, "wb") as f:
                 f.write(await video.read())
             extracted_text = process_video(video_path, frame_interval=120)
-
         else:
             extracted_text = ""
-        report_data = {
-            "reported_username": reported_username,
-            "report_cause": report_cause,
-            "report_description": report_description,
-            "report_date": str(datetime.now()),
-            "platform": platform.capitalize(),
-            "extracted_text": extracted_text,
-            "reporter_username": reporter_username,
-            "reporter_email": reporter_email,
-            "first_name": first_name,
-            "last_name": last_name,
-            "image_link": image_link
-        }
-        if video_path:
-            with open(video_path, "rb") as video_file:
-                upload_report_to_blob(report_data, video_file)
-            if os.path.exists(video_path):
-                os.remove(video_path)
-        else:
-            upload_report_to_blob_without_video(report_data)
-        return {"message": "report submitted. It is currently under validation."}
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Error submitting report: {str(e)}")
 
-
-
-@app.post("/reportUserAdmin")
-def report_user_admin(blob_entry_name: str = Form(...)):
-    try:
-        logging.info(f"Received request to process blob entry: {blob_entry_name}")
-        if not blob_entry_name:
-            logging.error("Input error: Blob entry name is missing")
-            raise HTTPException(status_code=400, detail="Blob entry name is required")
-        blob_entry_name = blob_entry_name.strip()
-
-        container_name = "reports-to-be-validated"
-        logging.info(f"Attempting to access blob in container {container_name} with entry name {blob_entry_name}")
-        logging.info(f"Blob entry to be fetched: '{blob_entry_name}'")
-
-        blob_client = blob_service_client.get_blob_client(container_name, blob_entry_name + "/metadata.json")
-        
-        if not blob_client.exists():
-            logging.error(f"Blob entry {blob_entry_name} not found")
-            raise HTTPException(status_code=404, detail="Blob entry not found")
-        
-        logging.info(f"Blob entry {blob_entry_name} found. Fetching metadata.")
-        blob_metadata = blob_client.download_blob().readall()
-        blob_metadata = json.loads(blob_metadata.decode('utf-8'))
-
-        # logging.info(f"Attempting to access blob in container {container_name} with entry name {blob_entry_name}")
-        # logging.info(f"Blob entry to be fetched: '{blob_entry_name}'")
-
-        # blob_client = blob_service_client.get_blob_client(container_name, blob_entry_name + "/metadata.json")
-
-        if not blob_metadata:
-            logging.error(f"Metadata for the blob entry is messing")
-            raise HTTPException(status_code=400, detail="Metadata for the blob entry is messing")
-
-        logging.info(f"Blob metadata retrieved: {blob_metadata}")
-
-        reported_username = blob_metadata.get("reported_username")
-        report_cause = blob_metadata.get("report_cause")
-        report_description = blob_metadata.get("report_description")
-        platform = blob_metadata.get("platform")
-        reporter_username = blob_metadata.get("reporter_username")
-        reporter_email = blob_metadata.get("reporter_email")
-        extracted_text_list = blob_metadata.get("extracted_text")
-        first_name = blob_metadata.get("first_name")
-        last_name = blob_metadata.get("last_name")
-        image_link = blob_metadata.get("image_link")
-
-        if not all([reported_username, report_cause, platform, reporter_username]):
-            logging.error(f"Incomplete metadata in blob entry {blob_entry_name}")
-            raise HTTPException(status_code=400, detail="Incomplete metadata in blob")
-
-        logging.info(f"All required metadata fields are present for {reported_username}. Proceeding to validation.")
-
-        platform = platform.lower()
-        valid_platforms = ["snapchat", "instagram", "tinder"]
-        if platform not in valid_platforms:
-            logging.error(f"Invalid platform: {platform}")
-            raise HTTPException(status_code=400, detail="Invalid platform. Use 'snapchat', 'instagram', or 'tinder'.")
-        
-        logging.info(f"Platform {platform} is valid..")
-        conn = get_conn()
-        cursor = conn.cursor()
-        cursor.execute("SELECT ID FROM UserProfiles WHERE Username = ?", reporter_username)
-        reporter_row = cursor.fetchone()
-        if not reporter_row:
-            logging.error(f"Reporter {reporter_username} not found in the database")
-            raise HTTPException(status_code=404, detail="Reporter not found")
-
-        reporter_id = reporter_row[0]
-        logging.info(f"Reporter ID retrieved: {reporter_id}")
-
-        #change up
+        # --- DB insertion (unverified) ---
         if platform == "snapchat":
             table_name = "ReportedUsersSnapchat"
             first_name_field = "Snapchat_Account_FirstName"
@@ -1005,114 +914,130 @@ def report_user_admin(blob_entry_name: str = Form(...)):
             last_name_field = "Tinder_Account_LastName"
             foreign_key_column = "TinderUserID"
 
+        cursor.execute(
+            f"SELECT ID, Report_Counts, {first_name_field}, {last_name_field} FROM {table_name} WHERE Username = ?",
+            reported_username
+        )
+        existing_plat_user = cursor.fetchone()
 
-
-        if first_name == "":
-            first_name = ""
-            last_name = ""
-            if platform == "instagram":
-                first_name_temp, last_name_temp, error = get_full_name_instagram(reported_username)
-                if error:
-                    return JSONResponse(status_code=404, content={"detail": "Username does not exist"})
-                else:
-                    first_name = first_name_temp
-                    last_name = last_name_temp
-
-            elif platform == "instagram":
-                try:
-                    profile_data = Instagram.scrap(reported_username)
-                    profile_data = json.loads(profile_data)
-                    # print(profile_data)
-                    full_name = profile_data["full_name"]
-                    first_name_temp = ""
-                    last_name_temp = ""
-
-                    if full_name:
-                        name_parts = full_name.split(" ")
-                        first_name_temp = name_parts[0]
-                        if len(name_parts) > 1:
-                            last_name_temp = name_parts[1]
-                        else:
-                            last_name_temp =  ""
-                    
-                    first_name = first_name_temp
-                    last_name = last_name_temp
-                except:
-                    return JSONResponse(status_code=404, content={"detail": "Username does not exist instagram"})
-            # elif platform == "snapchat":
-            #     first_name_temp, last_name_temp = get_display_name(reported_username)
-            #     if not first_name_temp:
-            #         return JSONResponse(status_code=404, content={"detail": "Username does not exist"})
-            #     first_name = first_name_temp
-            #     last_name = last_name_temp
-
-        logging.info(f"Table determined: {table_name}")
-        cursor.execute(f"SELECT ID, Report_Counts, {first_name_field}, {last_name_field} FROM {table_name} WHERE Username = ?", reported_username)
-        existing_user = cursor.fetchone()
-
-        if existing_user:
-            user_id, report_counts, db_first_name, db_last_name = existing_user
-            if (first_name != ""):
+        if existing_plat_user:
+            plat_user_id, report_counts, db_first_name, db_last_name = existing_plat_user
+            if first_name:
                 db_first_name = first_name
-            if (last_name != ""):
+            if last_name:
                 db_last_name = last_name
-            new_report_count = report_counts + 1
             cursor.execute(f"""
                 UPDATE {table_name}
                 SET Report_Counts = ?, {first_name_field} = ?, {last_name_field} = ?
                 WHERE ID = ?
-            """, (new_report_count, db_first_name, db_last_name, user_id))
-            # cursor.execute(f"UPDATE {table_name} SET Report_Counts = ? WHERE ID = ?", (new_report_count, user_id))
-            logging.info(f"Updated report count for {reported_username}")
+            """, (report_counts + 1, db_first_name, db_last_name, plat_user_id))
         else:
             cursor.execute(f"""
                 INSERT INTO {table_name} (Username, {first_name_field}, {last_name_field}, Report_Counts, image_link)
                 OUTPUT INSERTED.ID
                 VALUES (?, ?, ?, ?, ?)
             """, (reported_username, first_name, last_name, 1, image_link))
-            new_user_id_row = cursor.fetchone()
-            if new_user_id_row is None:
-                logging.error("Failed to retrieve User ID after insertion")
-                raise HTTPException(status_code=500, detail="Failed to retrieve User ID")
-            user_id = new_user_id_row[0]
-            logging.info(f"Inserted new user {reported_username} into {table_name}")
-        if extracted_text_list:
-            extracted_text_str = "\n".join([f"Frame {entry['frame']}: {entry['text']}" for entry in extracted_text_list])
+            plat_user_id = cursor.fetchone()[0]
+
+        if extracted_text and isinstance(extracted_text, list):
+            extracted_text_str = "\n".join([f"Frame {entry['frame']}: {entry['text']}" for entry in extracted_text])
         else:
             extracted_text_str = ""
 
-        # logging.info(f"Concatenated extracted text: {extracted_text_str}")
-        # logging.info(f"Here1")
-    
-
-        # Step 7: Insert the report into the Reports table with the concatenated extracted_text
         cursor.execute("""
-            INSERT INTO Reports (Reported_Username, Reporter_Username, Report_Cause, Report_Date, Report_Description, Platform, Extracted_Text)
+            INSERT INTO Reports (Reported_Username, Reporter_Username, Report_Cause, Report_Date, Report_Description, Platform, Extracted_Text, Is_Verified, Views)
             OUTPUT INSERTED.ID
-            VALUES (?, ?, ?, GETDATE(), ?, ?, ?)
+            VALUES (?, ?, ?, GETDATE(), ?, ?, ?, 0, 0)
         """, (reported_username, reporter_username, report_cause, report_description, platform.capitalize(), extracted_text_str))
-
-        # logging.info(f"Here2")
 
         report_id_row = cursor.fetchone()
         if report_id_row is None:
-            logging.error("Failed to retrieve Report ID after inserting the report")
-            raise HTTPException(status_code=500, detail="Failed to retrieve Report ID")
+            raise HTTPException(status_code=500, detail="Failed to insert report into database")
         report_id = report_id_row[0]
-        logging.info(f"Report ID {report_id} created for {reported_username}")
-        cursor.execute(f"INSERT INTO ReportedUsersReports ({foreign_key_column}, ReportID, UserReportingID) VALUES (?, ?, ?)", (user_id, report_id, reporter_id))
-        logging.info(f"Linked report ID {report_id} to user ID {user_id}")
 
+        cursor.execute(
+            f"INSERT INTO ReportedUsersReports ({foreign_key_column}, ReportID, UserReportingID) VALUES (?, ?, ?)",
+            (plat_user_id, report_id, reporter_id)
+        )
         conn.commit()
+        # ---------------------------------
 
-        deleted = delete_blob_folder(container_name, blob_entry_name)
-        if not deleted:
-            logging.error(f"Failed to delete blob folder {blob_entry_name}")
-            raise HTTPException(status_code=500, detail="Failed to delete the associated blob folder.")
-        
-        logging.info(f"Blob entry {blob_entry_name} deleted successfully.")
-        
-    #send email confirming report was validated
+        report_data = {
+            "reported_username": reported_username,
+            "report_cause": report_cause,
+            "report_description": report_description,
+            "report_date": str(datetime.now()),
+            "platform": platform.capitalize(),
+            "extracted_text": extracted_text,
+            "reporter_username": reporter_username,
+            "reporter_email": reporter_email,
+            "first_name": first_name,
+            "last_name": last_name,
+            "image_link": image_link,
+            "report_db_id": report_id
+        }
+        if video_path:
+            with open(video_path, "rb") as video_file:
+                upload_report_to_blob(report_data, video_file)
+            if os.path.exists(video_path):
+                os.remove(video_path)
+        else:
+            upload_report_to_blob_without_video(report_data)
+        return {"message": "Report submitted successfully.", "report_id": report_id}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error submitting report: {str(e)}")
+
+
+
+@app.post("/reportUserAdmin")
+def report_user_admin(blob_entry_name: str = Form(...)):
+    try:
+        logging.info(f"Received request to verify blob entry: {blob_entry_name}")
+        if not blob_entry_name:
+            raise HTTPException(status_code=400, detail="Blob entry name is required")
+        blob_entry_name = blob_entry_name.strip()
+
+        container_name = "reports-to-be-validated"
+        blob_client = blob_service_client.get_blob_client(container_name, blob_entry_name + "/metadata.json")
+
+        if not blob_client.exists():
+            raise HTTPException(status_code=404, detail="Blob entry not found")
+
+        blob_metadata = json.loads(blob_client.download_blob().readall().decode("utf-8"))
+        if not blob_metadata:
+            raise HTTPException(status_code=400, detail="Metadata for the blob entry is missing")
+
+        report_db_id = blob_metadata.get("report_db_id")
+        if not report_db_id:
+            raise HTTPException(
+                status_code=400,
+                detail="report_db_id missing from blob metadata. This blob predates the current system."
+            )
+
+        reporter_email = blob_metadata.get("reporter_email")
+        reported_username = blob_metadata.get("reported_username")
+        report_cause = blob_metadata.get("report_cause")
+        platform = blob_metadata.get("platform", "")
+        report_description = blob_metadata.get("report_description", "")
+
+        conn = get_conn()
+        cursor = conn.cursor()
+        cursor.execute("UPDATE Reports SET Is_Verified = 1 WHERE ID = ?", report_db_id)
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail=f"Report ID {report_db_id} not found in database")
+        conn.commit()
+        logging.info(f"Report {report_db_id} marked as verified.")
+
+        # Mark the blob as verified instead of deleting it
+        blob_metadata["verified"] = True
+        blob_metadata["verified_at"] = str(datetime.now())
+        blob_client.upload_blob(
+            json.dumps(blob_metadata, indent=4),
+            overwrite=True,
+            content_settings=ContentSettings(content_type="application/json")
+        )
+        logging.info(f"Blob {blob_entry_name} metadata updated to verified.")
+
         mail = mt.Mail(
             sender=mt.Address(email="noresponse@hawkeyeappus.com", name="Hawkeye Verifications"),
             to=[mt.Address(email=reporter_email)],
@@ -1125,16 +1050,14 @@ def report_user_admin(blob_entry_name: str = Form(...)):
             """,
             category="Report Accepted",
         )
-
         client = mt.MailtrapClient(token=os.getenv("MAILTRAP_TOKEN"))
-        response = client.send(mail)
+        client.send(mail)
 
-
-        return {"message": "Report submitted successfully and blob entry deleted.", "Report ID": report_id}
+        return {"message": "Report verified successfully.", "Report ID": report_db_id}
 
     except Exception as e:
-        logging.error(f"Error submitting report: {str(e)}")
-        raise HTTPException(status_code=400, detail=f"Error submitting report: {str(e)}")
+        logging.error(f"Error verifying report: {str(e)}")
+        raise HTTPException(status_code=400, detail=f"Error verifying report: {str(e)}")
 
 @app.post("/rejectReportAdmin")
 def reject_report_admin(blob_entry_name: str = Form(...), description: str = Form(...)):
@@ -1264,7 +1187,24 @@ def get_reports_by_username(platform: str, reported_username: str, user_email: s
         report_ids = [row[0] for row in cursor.fetchall()]
         if not report_ids:
             return {"message": "No reports found for this user"}
-        cursor.execute(f"SELECT * FROM Reports WHERE ID IN ({','.join('?' * len(report_ids))})", *report_ids)
+
+        cursor.execute("SELECT ID FROM UserProfiles WHERE Email = ?", user_email)
+        viewer_row = cursor.fetchone()
+        viewer_profile_id = viewer_row[0] if viewer_row else None
+
+        placeholders = ','.join('?' * len(report_ids))
+        cursor.execute(f"""
+            SELECT r.ID, r.Reported_Username, r.Reporter_Username, r.Report_Cause,
+                   r.Report_Date, r.Report_Description, r.Platform, r.Is_Verified, r.Views,
+                   (SELECT COUNT(*) FROM ReportUpvotes ru WHERE ru.ReportID = r.ID) AS Upvote_Count,
+                   (SELECT COUNT(*) FROM ReportComments rc WHERE rc.ReportID = r.ID) AS Comment_Count,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM ReportUpvotes ru2
+                       WHERE ru2.ReportID = r.ID AND ru2.UserProfileID = ?
+                   ) THEN 1 ELSE 0 END AS User_Upvoted
+            FROM Reports r
+            WHERE r.ID IN ({placeholders})
+        """, viewer_profile_id, *report_ids)
         reports = cursor.fetchall()
         reports_data = []
         for report in reports:
@@ -1274,7 +1214,13 @@ def get_reports_by_username(platform: str, reported_username: str, user_email: s
                 "Reporter_Username": report.Reporter_Username,
                 "Report_Cause": report.Report_Cause,
                 "Report_Date": report.Report_Date,
-                "Report_Description": report.Report_Description
+                "Report_Description": report.Report_Description,
+                "Platform": report.Platform,
+                "Is_Verified": bool(report.Is_Verified),
+                "Views": report.Views,
+                "Upvote_Count": report.Upvote_Count,
+                "Comment_Count": report.Comment_Count,
+                "User_Upvoted": bool(report.User_Upvoted)
             })
         cursor.execute(
             f"SELECT {platform.capitalize()}_Account_FirstName, {platform.capitalize()}_Account_LastName, image_link FROM {table_name} WHERE Username = ?",
@@ -1331,16 +1277,28 @@ def get_reports_page(
         conn = get_conn()
         cursor = conn.cursor()
 
-        limit = min(limit, 50)  # never allow more than 50 at once
+        limit = min(limit, 50)
         offset = max(offset, 0)
+
+        cursor.execute("SELECT ID FROM UserProfiles WHERE Email = ?", user_email)
+        user_row = cursor.fetchone()
+        user_profile_id = user_row[0] if user_row else None
 
         cursor.execute(
             """
-            SELECT *
-            FROM Reports
-            ORDER BY Report_Date DESC, ID DESC
+            SELECT r.ID, r.Reported_Username, r.Reporter_Username, r.Report_Cause,
+                   r.Report_Date, r.Report_Description, r.Platform, r.Is_Verified, r.Views,
+                   (SELECT COUNT(*) FROM ReportUpvotes ru WHERE ru.ReportID = r.ID) AS Upvote_Count,
+                   (SELECT COUNT(*) FROM ReportComments rc WHERE rc.ReportID = r.ID) AS Comment_Count,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM ReportUpvotes ru2
+                       WHERE ru2.ReportID = r.ID AND ru2.UserProfileID = ?
+                   ) THEN 1 ELSE 0 END AS User_Upvoted
+            FROM Reports r
+            ORDER BY r.Report_Date DESC, r.ID DESC
             OFFSET ? ROWS FETCH NEXT ? ROWS ONLY
             """,
+            user_profile_id,
             offset,
             limit
         )
@@ -1355,7 +1313,13 @@ def get_reports_page(
                 "Reporter_Username": report.Reporter_Username,
                 "Report_Cause": report.Report_Cause,
                 "Report_Date": report.Report_Date,
-                "Report_Description": report.Report_Description
+                "Report_Description": report.Report_Description,
+                "Platform": report.Platform,
+                "Is_Verified": bool(report.Is_Verified),
+                "Views": report.Views,
+                "Upvote_Count": report.Upvote_Count,
+                "Comment_Count": report.Comment_Count,
+                "User_Upvoted": bool(report.User_Upvoted)
             })
 
         cursor.execute("SELECT COUNT(*) FROM Reports")
@@ -1689,6 +1653,250 @@ def get_connected_tinder(token: str = Depends(oauth2_scheme)):
     
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Error retrieving Tinder report count: {str(e)}")
+
+
+# ──────────────────────────────────────────────
+# Social endpoints: views, upvotes, comments
+# ──────────────────────────────────────────────
+
+@app.post("/reports/{report_id}/view")
+def increment_report_view(report_id: int):
+    try:
+        conn = get_conn()
+        cursor = conn.cursor()
+        cursor.execute("UPDATE Reports SET Views = Views + 1 WHERE ID = ?", report_id)
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Report not found")
+        conn.commit()
+        return {"message": "View counted"}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/reports/{report_id}/upvote", dependencies=[Depends(get_current_user)])
+def upvote_report(report_id: int, user_email: str = Depends(get_current_user)):
+    try:
+        conn = get_conn()
+        cursor = conn.cursor()
+        cursor.execute("SELECT ID FROM UserProfiles WHERE Email = ?", user_email)
+        user_row = cursor.fetchone()
+        if not user_row:
+            raise HTTPException(status_code=404, detail="User profile not found")
+        user_profile_id = user_row[0]
+        try:
+            cursor.execute(
+                "INSERT INTO ReportUpvotes (ReportID, UserProfileID) VALUES (?, ?)",
+                (report_id, user_profile_id)
+            )
+            conn.commit()
+        except pyodbc.IntegrityError:
+            raise HTTPException(status_code=409, detail="Already upvoted")
+        cursor.execute("SELECT COUNT(*) FROM ReportUpvotes WHERE ReportID = ?", report_id)
+        return {"upvote_count": cursor.fetchone()[0]}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.delete("/reports/{report_id}/upvote", dependencies=[Depends(get_current_user)])
+def remove_report_upvote(report_id: int, user_email: str = Depends(get_current_user)):
+    try:
+        conn = get_conn()
+        cursor = conn.cursor()
+        cursor.execute("SELECT ID FROM UserProfiles WHERE Email = ?", user_email)
+        user_row = cursor.fetchone()
+        if not user_row:
+            raise HTTPException(status_code=404, detail="User profile not found")
+        user_profile_id = user_row[0]
+        cursor.execute(
+            "DELETE FROM ReportUpvotes WHERE ReportID = ? AND UserProfileID = ?",
+            (report_id, user_profile_id)
+        )
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Upvote not found")
+        conn.commit()
+        cursor.execute("SELECT COUNT(*) FROM ReportUpvotes WHERE ReportID = ?", report_id)
+        return {"upvote_count": cursor.fetchone()[0]}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/reports/{report_id}/comments", dependencies=[Depends(get_current_user)])
+def post_comment(report_id: int, request: CommentRequest, user_email: str = Depends(get_current_user)):
+    try:
+        conn = get_conn()
+        cursor = conn.cursor()
+        cursor.execute("SELECT ID FROM UserProfiles WHERE Email = ?", user_email)
+        user_row = cursor.fetchone()
+        if not user_row:
+            raise HTTPException(status_code=404, detail="User profile not found")
+        user_profile_id = user_row[0]
+
+        cursor.execute("SELECT ID FROM Reports WHERE ID = ?", report_id)
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Report not found")
+
+        cursor.execute("""
+            INSERT INTO ReportComments (ReportID, UserProfileID, ParentCommentID, Comment_Text)
+            OUTPUT INSERTED.ID, INSERTED.Created_At
+            VALUES (?, ?, NULL, ?)
+        """, (report_id, user_profile_id, request.comment_text))
+        row = cursor.fetchone()
+        conn.commit()
+        return {"comment_id": row[0], "created_at": row[1]}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/comments/{comment_id}/replies", dependencies=[Depends(get_current_user)])
+def reply_to_comment(comment_id: int, request: CommentRequest, user_email: str = Depends(get_current_user)):
+    try:
+        conn = get_conn()
+        cursor = conn.cursor()
+        cursor.execute("SELECT ID FROM UserProfiles WHERE Email = ?", user_email)
+        user_row = cursor.fetchone()
+        if not user_row:
+            raise HTTPException(status_code=404, detail="User profile not found")
+        user_profile_id = user_row[0]
+
+        cursor.execute("SELECT ReportID FROM ReportComments WHERE ID = ?", comment_id)
+        parent = cursor.fetchone()
+        if not parent:
+            raise HTTPException(status_code=404, detail="Comment not found")
+        report_id = parent[0]
+
+        cursor.execute("""
+            INSERT INTO ReportComments (ReportID, UserProfileID, ParentCommentID, Comment_Text)
+            OUTPUT INSERTED.ID, INSERTED.Created_At
+            VALUES (?, ?, ?, ?)
+        """, (report_id, user_profile_id, comment_id, request.comment_text))
+        row = cursor.fetchone()
+        conn.commit()
+        return {"comment_id": row[0], "created_at": row[1]}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/reports/{report_id}/comments", dependencies=[Depends(get_current_user)])
+def get_comments(report_id: int, user_email: str = Depends(get_current_user)):
+    try:
+        conn = get_conn()
+        cursor = conn.cursor()
+
+        cursor.execute("SELECT ID FROM Reports WHERE ID = ?", report_id)
+        if not cursor.fetchone():
+            raise HTTPException(status_code=404, detail="Report not found")
+
+        cursor.execute("SELECT ID FROM UserProfiles WHERE Email = ?", user_email)
+        user_row = cursor.fetchone()
+        user_profile_id = user_row[0] if user_row else None
+
+        cursor.execute("""
+            SELECT c.ID, c.ParentCommentID, c.Comment_Text, c.Created_At,
+                   up.Username,
+                   (SELECT COUNT(*) FROM CommentUpvotes cu WHERE cu.CommentID = c.ID) AS Upvote_Count,
+                   CASE WHEN EXISTS (
+                       SELECT 1 FROM CommentUpvotes cu2
+                       WHERE cu2.CommentID = c.ID AND cu2.UserProfileID = ?
+                   ) THEN 1 ELSE 0 END AS User_Upvoted
+            FROM ReportComments c
+            JOIN UserProfiles up ON c.UserProfileID = up.ID
+            WHERE c.ReportID = ?
+            ORDER BY c.Created_At ASC
+        """, (user_profile_id, report_id))
+
+        rows = cursor.fetchall()
+
+        # Build nested structure: top-level comments with replies list
+        comments_by_id = {}
+        top_level = []
+
+        for row in rows:
+            comment = {
+                "id": row[0],
+                "parent_comment_id": row[1],
+                "comment_text": row[2],
+                "created_at": row[3],
+                "username": row[4],
+                "upvote_count": row[5],
+                "user_upvoted": bool(row[6]),
+                "replies": []
+            }
+            comments_by_id[row[0]] = comment
+            if row[1] is None:
+                top_level.append(comment)
+
+        for comment in list(comments_by_id.values()):
+            if comment["parent_comment_id"] is not None:
+                parent = comments_by_id.get(comment["parent_comment_id"])
+                if parent:
+                    parent["replies"].append(comment)
+
+        return {"comments": top_level}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.post("/comments/{comment_id}/upvote", dependencies=[Depends(get_current_user)])
+def upvote_comment(comment_id: int, user_email: str = Depends(get_current_user)):
+    try:
+        conn = get_conn()
+        cursor = conn.cursor()
+        cursor.execute("SELECT ID FROM UserProfiles WHERE Email = ?", user_email)
+        user_row = cursor.fetchone()
+        if not user_row:
+            raise HTTPException(status_code=404, detail="User profile not found")
+        user_profile_id = user_row[0]
+        try:
+            cursor.execute(
+                "INSERT INTO CommentUpvotes (CommentID, UserProfileID) VALUES (?, ?)",
+                (comment_id, user_profile_id)
+            )
+            conn.commit()
+        except pyodbc.IntegrityError:
+            raise HTTPException(status_code=409, detail="Already upvoted")
+        cursor.execute("SELECT COUNT(*) FROM CommentUpvotes WHERE CommentID = ?", comment_id)
+        return {"upvote_count": cursor.fetchone()[0]}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.delete("/comments/{comment_id}/upvote", dependencies=[Depends(get_current_user)])
+def remove_comment_upvote(comment_id: int, user_email: str = Depends(get_current_user)):
+    try:
+        conn = get_conn()
+        cursor = conn.cursor()
+        cursor.execute("SELECT ID FROM UserProfiles WHERE Email = ?", user_email)
+        user_row = cursor.fetchone()
+        if not user_row:
+            raise HTTPException(status_code=404, detail="User profile not found")
+        user_profile_id = user_row[0]
+        cursor.execute(
+            "DELETE FROM CommentUpvotes WHERE CommentID = ? AND UserProfileID = ?",
+            (comment_id, user_profile_id)
+        )
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Upvote not found")
+        conn.commit()
+        cursor.execute("SELECT COUNT(*) FROM CommentUpvotes WHERE CommentID = ?", comment_id)
+        return {"upvote_count": cursor.fetchone()[0]}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
 
 def extract_text_from_image(image_data):
