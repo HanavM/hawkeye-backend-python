@@ -362,12 +362,9 @@ class SetTipsOfDayRequest(BaseModel):
 class SponsoredTipResponse(BaseModel):
     id: int
     title: str
-    org: str
     subtitle: str = ""
-    icon: str = ""
     banner_color1: str = ""
     banner_color2: str = ""
-    url: str = ""
 
 class UniversityInfoResponse(BaseModel):
     name: str
@@ -1866,7 +1863,7 @@ def get_sponsored_tips():
         conn = get_conn()
         cursor = conn.cursor()
         cursor.execute("""
-            SELECT ID, Title, Org, Subtitle, Icon, BannerColor1, BannerColor2, URL
+            SELECT ID, Title, Subtitle, BannerColor1, BannerColor2
             FROM SponsoredTips
             ORDER BY ID
         """)
@@ -1875,12 +1872,9 @@ def get_sponsored_tips():
             tips.append({
                 "id": r[0],
                 "title": r[1],
-                "org": r[2],
-                "subtitle": r[3] or "",
-                "icon": r[4] or "",
-                "banner_color1": r[5] or "",
-                "banner_color2": r[6] or "",
-                "url": r[7] or "",
+                "subtitle": r[2] or "",
+                "banner_color1": r[3] or "",
+                "banner_color2": r[4] or "",
             })
         return {"tips": tips}
     except Exception as e:
@@ -1893,8 +1887,7 @@ def get_tips_of_day():
         conn = get_conn()
         cursor = conn.cursor()
         cursor.execute("""
-            SELECT t.Slot, s.ID, s.Title, s.Org, s.Subtitle, s.Icon,
-                   s.BannerColor1, s.BannerColor2, s.URL
+            SELECT t.Slot, s.ID, s.Title, s.Subtitle, s.BannerColor1, s.BannerColor2
             FROM TipsOfDay t
             JOIN SponsoredTips s ON s.ID = t.TipID
             ORDER BY t.Slot
@@ -1905,12 +1898,9 @@ def get_tips_of_day():
                 "slot": r[0],
                 "id": r[1],
                 "title": r[2],
-                "org": r[3],
-                "subtitle": r[4] or "",
-                "icon": r[5] or "",
-                "banner_color1": r[6] or "",
-                "banner_color2": r[7] or "",
-                "url": r[8] or "",
+                "subtitle": r[3] or "",
+                "banner_color1": r[4] or "",
+                "banner_color2": r[5] or "",
             })
         return {"tips_of_day": tips}
     except Exception as e:
