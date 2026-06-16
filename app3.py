@@ -1923,13 +1923,11 @@ def set_tips_of_day(
 
         slots = {1: request.tip_id_1, 2: request.tip_id_2, 3: request.tip_id_3}
 
-        # Validate all tip IDs exist first
         for slot, tip_id in slots.items():
             cursor.execute("SELECT ID FROM SponsoredTips WHERE ID = ?", tip_id)
             if not cursor.fetchone():
                 raise HTTPException(status_code=404, detail=f"SponsoredTip ID {tip_id} not found.")
 
-        # Upsert each slot
         for slot, tip_id in slots.items():
             cursor.execute("""
                 MERGE INTO TipsOfDay AS target
@@ -1947,6 +1945,7 @@ def set_tips_of_day(
         raise
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Error setting tips of day: {str(e)}")
+
 
 
 # ──────────────────────────────────────────────
