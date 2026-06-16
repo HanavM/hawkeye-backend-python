@@ -365,6 +365,7 @@ class SponsoredTipResponse(BaseModel):
     subtitle: str = ""
     banner_color1: str = ""
     banner_color2: str = ""
+    url: str = ""
 
 class UniversityInfoResponse(BaseModel):
     name: str
@@ -1863,7 +1864,7 @@ def get_sponsored_tips():
         conn = get_conn()
         cursor = conn.cursor()
         cursor.execute("""
-            SELECT ID, Title, Subtitle, BannerColor1, BannerColor2
+            SELECT ID, Title, Subtitle, BannerColor1, BannerColor2, URL
             FROM SponsoredTips
             ORDER BY ID
         """)
@@ -1875,6 +1876,7 @@ def get_sponsored_tips():
                 "subtitle": r[2] or "",
                 "banner_color1": r[3] or "",
                 "banner_color2": r[4] or "",
+                "url": r[5] or "",
             })
         return {"tips": tips}
     except Exception as e:
@@ -1887,7 +1889,7 @@ def get_tips_of_day():
         conn = get_conn()
         cursor = conn.cursor()
         cursor.execute("""
-            SELECT t.Slot, s.ID, s.Title, s.Subtitle, s.BannerColor1, s.BannerColor2
+            SELECT t.Slot, s.ID, s.Title, s.Subtitle, s.BannerColor1, s.BannerColor2, s.URL
             FROM TipsOfDay t
             JOIN SponsoredTips s ON s.ID = t.TipID
             ORDER BY t.Slot
@@ -1901,6 +1903,7 @@ def get_tips_of_day():
                 "subtitle": r[3] or "",
                 "banner_color1": r[4] or "",
                 "banner_color2": r[5] or "",
+                "url": r[6] or "",
             })
         return {"tips_of_day": tips}
     except Exception as e:
