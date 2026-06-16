@@ -353,6 +353,25 @@ class DeleteAccountRequest(BaseModel):
 class CommentRequest(BaseModel):
     comment_text: str
 
+class SponsoredTipResponse(BaseModel):
+    id: int
+    title: str
+    org: str
+    subtitle: str = ""
+    icon: str = ""
+    banner_color1: str = ""
+    banner_color2: str = ""
+    url: str = ""
+
+class UniversityInfoResponse(BaseModel):
+    name: str
+    domain: str = ""
+    police_phone: str = ""
+    hotline_phone: str = ""
+    wellness_center_phone: str = ""
+    recent_posts: list = []
+    reported_accounts: list = []
+
 connection_string = (
     "Driver={ODBC Driver 18 for SQL Server};"
     "Server=tcp:hawkeye-server-test.database.windows.net,1433;"
@@ -1744,6 +1763,122 @@ def get_connected_tinder(token: str = Depends(oauth2_scheme)):
     
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Error retrieving Tinder report count: {str(e)}")
+
+
+# ──────────────────────────────────────────────
+# University info + Sponsored tips
+# ──────────────────────────────────────────────
+
+@app.get("/university-info", dependencies=[Depends(get_current_user)])
+def get_university_info(user_email: str = Depends(get_current_user)):
+    try:
+        conn = get_conn()
+        cursor = conn.cursor()
+
+        # Get current user's university
+        cursor.execute("SELECT University FROM UserProfiles WHERE Email = ?", user_email)
+        row = cursor.fetchone()
+        if not row or not row[0]:
+            raise HTTPException(status_code=404, detail="University not found for this user.")
+        university_name = row[0]
+
+        # Contact info from Universities table (may not exist yet for this school)
+        cursor.execute("""
+            SELECT Name, Domain, PolicePhoneNumber, HotlinePhoneNumber, WellnessCenterPhoneNumber
+            FROM Universities
+            WHERE Name = ?
+        """, university_name)
+        uni_row = cursor.fetchone()
+
+        contact = {
+            "name": university_name,
+            "domain": uni_row[1] if uni_row and uni_row[1] else "",
+            "police_phone": uni_row[2] if uni_row and uni_row[2] else "",
+            "hotline_phone": uni_row[3] if uni_row and uni_row[3] else "",
+            "wellness_center_phone": uni_row[4] if uni_row and uni_row[4] else "",
+        }
+
+        # Recent posts (reports) from this university — latest 20
+        cursor.execute("""
+            SELECT ID, Reported_Username, Reporter_Username, Report_Cause,
+                   Report_Date, Report_Description, Platform, Is_Verified, Views,
+                   (SELECT COUNT(*) FROM ReportUpvotes ru WHERE ru.ReportID = Reports.ID) AS Upvote_Count,
+                   (SELECT COUNT(*) FROM ReportComments rc WHERE rc.ReportID = Reports.ID) AS Comment_Count
+            FROM Reports
+            WHERE Reporter_University = ?
+            ORDER BY Report_Date DESC
+            OFFSET 0 ROWS FETCH NEXT 20 ROWS ONLY
+        """, university_name)
+        posts = []
+        for r in cursor.fetchall():
+            posts.append({
+                "id": r[0],
+                "reported_username": r[1],
+                "reporter_username": r[2],
+                "report_cause": r[3],
+                "report_date": r[4],
+                "report_description": r[5],
+                "platform": r[6],
+                "is_verified": bool(r[7]),
+                "views": r[8],
+                "upvote_count": r[9],
+                "comment_count": r[10],
+            })
+
+        # Reported accounts: unique usernames reported by this university, by report count
+        cursor.execute("""
+            SELECT Reported_Username, Platform, COUNT(*) AS Report_Count
+            FROM Reports
+            WHERE Reporter_University = ?
+            GROUP BY Reported_Username, Platform
+            ORDER BY Report_Count DESC
+            OFFSET 0 ROWS FETCH NEXT 50 ROWS ONLY
+        """, university_name)
+        accounts = []
+        for r in cursor.fetchall():
+            accounts.append({
+                "username": r[0],
+                "platform": r[1],
+                "report_count": r[2],
+            })
+
+        return {
+            **contact,
+            "recent_posts": posts,
+            "reported_accounts": accounts,
+        }
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error fetching university info: {str(e)}")
+
+
+@app.get("/sponsored-tips")
+def get_sponsored_tips():
+    try:
+        conn = get_conn()
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT ID, Title, Org, Subtitle, Icon, BannerColor1, BannerColor2, URL
+            FROM SponsoredTips
+            ORDER BY ID
+        """)
+        tips = []
+        for r in cursor.fetchall():
+            tips.append({
+                "id": r[0],
+                "title": r[1],
+                "org": r[2],
+                "subtitle": r[3] or "",
+                "icon": r[4] or "",
+                "banner_color1": r[5] or "",
+                "banner_color2": r[6] or "",
+                "url": r[7] or "",
+            })
+        return {"tips": tips}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error fetching sponsored tips: {str(e)}")
 
 
 # ──────────────────────────────────────────────
