@@ -56,6 +56,8 @@ REFRESH_SECRET_KEY = "0e5faaf7ff563aee3370140cd4c61b78097b700185bb655cda70ff47e8
 ALGORITHM = "HS256"
 #dsf
 
+MAILTRAP_TOKEN = "1996707852d8b747152387db18b44f1f"
+
 connection_string_blob = os.getenv("AZURE_STORAGE_CONNECTION_STRING")
 container_name = "reports-to-be-validated"
 subscription_key = os.getenv("AZURE_SUBSCRIPTION_KEY")
@@ -619,7 +621,7 @@ def register_user(user: User):
             text=f"Click the link below to verify your email:\n{verification_url}",
             category="Email Verification Test",
         )
-        client = mt.MailtrapClient(token=os.getenv("MAILTRAP_TOKEN"))
+        client = mt.MailtrapClient(token=MAILTRAP_TOKEN)
         response = client.send(mail)
         print(response)
     except Exception as e:
@@ -641,36 +643,27 @@ def send_email_verification(user_email: str = Depends(get_current_user)):
         verification_token = secrets.token_urlsafe(32)
         last_verification_code_date = datetime.now()
         cursor.execute("""
-            UPDATE Users 
-            SET last_verification_code = ?, last_verification_code_date = ? 
-            WHERE Email = ? """, (verification_token, last_verification_code_date, user_email))
-        
-        # cursor.execute("""
-        # UPDATE Users 
-        # SET last_verification_code = ?, last_verification_code_date = ? 
-        # WHERE Email = ? """, (verification_token, last_verification_code_date, user_email))
+            UPDATE Users
+            SET last_verification_code = ?, last_verification_code_date = ?
+            WHERE Email = ?
+        """, (verification_token, last_verification_code_date, user_email))
         conn.commit()
-        try:
-            verification_url = f"https://hawkeye-backend-python-test2-hwfugva4aacwhggz.westus-01.azurewebsites.net/verify-email?token={verification_token}"
-            mail = mt.Mail(
-                sender=mt.Address(email="noresponse@hawkeyeappus.com", name="Hawkeye Support"),
-                to=[mt.Address(email=user_email)],
-                subject="Verify your email",
-                text=f"Click the link below to verify your email:\n{verification_url}",
-                category="Email Verification Test",
-            )
 
-            client = mt.MailtrapClient(token=os.getenv("MAILTRAP_TOKEN"))
-            response = client.send(mail)
-        except Exception as e:
-            return JSONResponse(status_code=404, content={"detail": f"Failed to send email: {e}"})
-        return {"message": "Check inbox for verificiation email."}
-    
-        #     except Exception as e:
-        #     return JSONResponse(status_code=404, content={"detail": f"Failed to send email: {e}"})
-        # # return {"message": "Check inbox for verificiation email."}
+        verification_url = f"https://hawkeye-backend-python-test2-hwfugva4aacwhggz.westus-01.azurewebsites.net/verify-email?token={verification_token}"
+        mail = mt.Mail(
+            sender=mt.Address(email="noresponse@hawkeyeappus.com", name="Hawkeye Support"),
+            to=[mt.Address(email=user_email)],
+            subject="Verify your email",
+            text=f"Click the link below to verify your email:\n{verification_url}",
+            category="Email Verification",
+        )
+        client = mt.MailtrapClient(token=MAILTRAP_TOKEN)
+        client.send(mail)
+
+        return {"message": "Check inbox for verification email."}
     except Exception as e:
-        raise HTTPException(status_code=400, detail=f"error sending verification email: {str(e)}")
+        logging.error(f"Error sending verification email to {user_email}: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to send verification email: {str(e)}")
 
 @app.get("/verify-email")
 def verify_email(token: str = Query(..., description="Verification token")):
@@ -741,7 +734,7 @@ def request_account_deletion(user_email: str = Depends(get_current_user)):
             text=f"Click the link below to confirm account deletion:\n{deletion_url}",
             category="Account Deletion"
         )
-        client = mt.MailtrapClient(token=os.getenv("MAILTRAP_TOKEN"))
+        client = mt.MailtrapClient(token=MAILTRAP_TOKEN)
         response = client.send(mail)
 
         print(response)
@@ -1121,7 +1114,7 @@ def report_user_admin(blob_entry_name: str = Form(...)):
             """,
             category="Report Accepted",
         )
-        client = mt.MailtrapClient(token=os.getenv("MAILTRAP_TOKEN"))
+        client = mt.MailtrapClient(token=MAILTRAP_TOKEN)
         client.send(mail)
 
         return {"message": "Report verified successfully.", "Report ID": report_db_id}
@@ -1187,7 +1180,7 @@ def reject_report_admin(blob_entry_name: str = Form(...), description: str = For
         )
 
         # Send email using Mailtrap client (replace with your actual email client configuration)
-        client = mt.MailtrapClient(token=os.getenv("MAILTRAP_TOKEN"))
+        client = mt.MailtrapClient(token=MAILTRAP_TOKEN)
         response = client.send(mail)
 
         # Return a success message
@@ -2094,7 +2087,7 @@ def upload_report_to_blob(report_data, video_file):
             category="Report Uploaded",
         )
 
-        client = mt.MailtrapClient(token=os.getenv("MAILTRAP_TOKEN"))
+        client = mt.MailtrapClient(token=MAILTRAP_TOKEN)
         response = client.send(mail)
     except Exception as e:
         print(f"Error uploading report: {str(e)}") #sdfsdf
@@ -2124,7 +2117,7 @@ def upload_report_to_blob_without_video(report_data):
             category="Report Uploaded",
         )
 
-        client = mt.MailtrapClient(token=os.getenv("MAILTRAP_TOKEN"))
+        client = mt.MailtrapClient(token=MAILTRAP_TOKEN)
         response = client.send(mail)
         # server.sendmail(sending_email, "hawkeyereportapp@gmail.com", text)
     except Exception as e:
