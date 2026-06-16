@@ -18,7 +18,7 @@ from typing import List, Dict, Any
 from apify_client._errors import ApifyApiError
 import json
 import cv2
-from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Query
+from fastapi import FastAPI, Depends, HTTPException, UploadFile, File, Query, Header
 from azure.storage.blob import BlobServiceClient, ContentSettings
 from instagram import Instagram
 from bs4 import BeautifulSoup
@@ -57,6 +57,7 @@ ALGORITHM = "HS256"
 #dsf
 
 MAILTRAP_TOKEN = "1996707852d8b747152387db18b44f1f"
+ADMIN_SECRET   = "hawkeye-admin-2026"
 
 connection_string_blob = os.getenv("AZURE_STORAGE_CONNECTION_STRING")
 container_name = "reports-to-be-validated"
@@ -352,6 +353,11 @@ class DeleteAccountRequest(BaseModel):
 
 class CommentRequest(BaseModel):
     comment_text: str
+
+class SetTipsOfDayRequest(BaseModel):
+    tip_id_1: int
+    tip_id_2: int
+    tip_id_3: int
 
 class SponsoredTipResponse(BaseModel):
     id: int
@@ -1879,6 +1885,75 @@ def get_sponsored_tips():
         return {"tips": tips}
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Error fetching sponsored tips: {str(e)}")
+
+
+@app.get("/tips-of-day")
+def get_tips_of_day():
+    try:
+        conn = get_conn()
+        cursor = conn.cursor()
+        cursor.execute("""
+            SELECT t.Slot, s.ID, s.Title, s.Org, s.Subtitle, s.Icon,
+                   s.BannerColor1, s.BannerColor2, s.URL
+            FROM TipsOfDay t
+            JOIN SponsoredTips s ON s.ID = t.TipID
+            ORDER BY t.Slot
+        """)
+        tips = []
+        for r in cursor.fetchall():
+            tips.append({
+                "slot": r[0],
+                "id": r[1],
+                "title": r[2],
+                "org": r[3],
+                "subtitle": r[4] or "",
+                "icon": r[5] or "",
+                "banner_color1": r[6] or "",
+                "banner_color2": r[7] or "",
+                "url": r[8] or "",
+            })
+        return {"tips_of_day": tips}
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error fetching tips of day: {str(e)}")
+
+
+@app.post("/admin/set-tips-of-day")
+def set_tips_of_day(
+    request: SetTipsOfDayRequest,
+    x_admin_secret: str = Header(...)
+):
+    if x_admin_secret != ADMIN_SECRET:
+        raise HTTPException(status_code=403, detail="Invalid admin secret.")
+    try:
+        conn = get_conn()
+        cursor = conn.cursor()
+
+        slots = {1: request.tip_id_1, 2: request.tip_id_2, 3: request.tip_id_3}
+
+        # Validate all tip IDs exist first
+        for slot, tip_id in slots.items():
+            cursor.execute("SELECT ID FROM SponsoredTips WHERE ID = ?", tip_id)
+            if not cursor.fetchone():
+                raise HTTPException(status_code=404, detail=f"SponsoredTip ID {tip_id} not found.")
+
+        # Upsert each slot
+        for slot, tip_id in slots.items():
+            cursor.execute("""
+                MERGE INTO TipsOfDay AS target
+                USING (VALUES (?, ?)) AS source (Slot, TipID)
+                ON target.Slot = source.Slot
+                WHEN MATCHED THEN
+                    UPDATE SET TipID = source.TipID, Set_At = GETDATE()
+                WHEN NOT MATCHED THEN
+                    INSERT (Slot, TipID) VALUES (source.Slot, source.TipID);
+            """, (slot, tip_id))
+
+        conn.commit()
+        return {"message": "Tips of the day updated.", "slots": slots}
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Error setting tips of day: {str(e)}")
 
 
 # ──────────────────────────────────────────────
