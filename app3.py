@@ -329,6 +329,13 @@ class UserProfileResponse(BaseModel):
     is_verified: bool
     university: str = ""
 
+class RegisterResponse(BaseModel):
+    access_token: str
+    refresh_token: str
+    token_type: str
+    email: str
+    university: str = ""
+
 class ReportRequest(BaseModel):
     reported_username: str
     report_cause: str
@@ -575,9 +582,10 @@ def set_user_profile(user_profile: UserProfileRequest):
         # traceback.print_exc()
         raise HTTPException(status_code=400, detail=f"profile error: {e}")
 
-@app.post("/register",response_model=Token)
+@app.post("/register", response_model=RegisterResponse)
 def register_user(user: User):
-    if not extract_university_domain(user.email):
+    university = extract_university_domain(user.email)
+    if not university:
         raise HTTPException(status_code=400, detail="Registration requires a .edu university email address.")
     hashed_password = bcrypt.hashpw(user.password.encode('utf-8'), bcrypt.gensalt())
     try:
@@ -586,27 +594,31 @@ def register_user(user: User):
         verification_token = secrets.token_urlsafe(32)
         last_verification_code_date = datetime.now()
         cursor.execute("""
-            INSERT INTO Users (Email, HashedPassword, last_verification_code, last_verification_code_date) 
+            INSERT INTO Users (Email, HashedPassword, last_verification_code, last_verification_code_date)
             VALUES (?, ?, ?, ?)
         """, (user.email, hashed_password, verification_token, last_verification_code_date))
+
+        # Create a minimal UserProfiles row so the university is immediately available
+        cursor.execute("""
+            INSERT INTO UserProfiles (Email, University, searched_count)
+            VALUES (?, ?, 0)
+        """, (user.email, university))
+
         conn.commit()
     except Exception as e:
         raise HTTPException(status_code=400, detail=f"Error creating user: {str(e)}")
 
-
-    #repeat logiin process from just same as /login
     access_token = create_access_token(data={"sub": user.email})
     refresh_token = create_refresh_token(data={"sub": user.email})
     try:
         verification_url = f"https://hawkeye-backend-python-test2-hwfugva4aacwhggz.westus-01.azurewebsites.net/verify-email?token={verification_token}"
         mail = mt.Mail(
             sender=mt.Address(email="noresponse@hawkeyeappus.com", name="Hawkeye Support"),
-            to=[mt.Address(email= user.email)],
+            to=[mt.Address(email=user.email)],
             subject="Verify your email",
             text=f"Click the link below to verify your email:\n{verification_url}",
             category="Email Verification Test",
         )
-
         client = mt.MailtrapClient(token=os.getenv("MAILTRAP_TOKEN"))
         response = client.send(mail)
         print(response)
@@ -614,7 +626,11 @@ def register_user(user: User):
         logging.warning(f"Verification email failed to send for {user.email}: {e}")
 
     return {
-        "access_token": access_token, "refresh_token": refresh_token, "token_type": "bearer"
+        "access_token": access_token,
+        "refresh_token": refresh_token,
+        "token_type": "bearer",
+        "email": user.email,
+        "university": university,
     }
 
 @app.post("/send-email-verification", dependencies=[Depends(get_current_user)])
