@@ -31,6 +31,18 @@ import smtplib
 
 logging.basicConfig(level=logging.INFO)
 
+# Build domain -> university name lookup from bundled JSON (loaded once at startup)
+_UNIVERSITY_DOMAIN_MAP: dict[str, str] = {}
+try:
+    _data_path = os.path.join(os.path.dirname(__file__), "data", "universities.json")
+    with open(_data_path, "r", encoding="utf-8") as _f:
+        for _entry in json.load(_f):
+            for _domain in _entry.get("domains", []):
+                _UNIVERSITY_DOMAIN_MAP[_domain.lower()] = _entry["name"]
+    logging.info(f"Loaded {len(_UNIVERSITY_DOMAIN_MAP)} university domains.")
+except Exception as _e:
+    logging.warning(f"Could not load universities.json: {_e}")
+
 sending_email = "hawkeyehelp.noreply@gmail.com"
 server = smtplib.SMTP("smtp.gmail.com",587)
 server.starttls()
@@ -348,17 +360,34 @@ class UsernameRequest(BaseModel):
 
 def extract_university_domain(email: str) -> Optional[str]:
     """
-    Returns the normalized university domain for a .edu email, or None if not .edu.
-    e.g. student@students.mit.edu -> "mit.edu"
-         user@ucla.edu           -> "ucla.edu"
+    Returns the full university name for a recognized university email, or None if
+    the email doesn't belong to any known university.
+
+    Lookup order:
+      1. Exact domain match  (e.g. "mit.edu")
+      2. Progressive subdomain stripping (e.g. "students.mit.edu" -> try "mit.edu")
+      3. Fallback: if domain ends in .edu but isn't in the JSON, return the
+         normalized <name>.edu so .edu-only schools still work.
     """
     try:
         domain = email.split('@')[1].lower()
-        if not domain.endswith('.edu'):
-            return None
+
+        # Exact match
+        if domain in _UNIVERSITY_DOMAIN_MAP:
+            return _UNIVERSITY_DOMAIN_MAP[domain]
+
+        # Strip subdomains one level at a time and retry
         parts = domain.split('.')
-        # Always normalize to <name>.edu, stripping any subdomains
-        return f"{parts[-2]}.edu"
+        for i in range(1, len(parts) - 1):
+            candidate = '.'.join(parts[i:])
+            if candidate in _UNIVERSITY_DOMAIN_MAP:
+                return _UNIVERSITY_DOMAIN_MAP[candidate]
+
+        # Not in JSON — fall back to requiring .edu so non-university emails are still rejected
+        if domain.endswith('.edu'):
+            return f"{parts[-2]}.edu"
+
+        return None
     except Exception:
         return None
 
